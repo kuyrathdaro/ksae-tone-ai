@@ -28,10 +28,12 @@ tags:
 Frame-wise chord detection: major and minor triads plus no-chord ({len(config["labels"])} classes).
 
 - Validation frame accuracy: {accuracy:.4f}
-- Input `features`: float32 log-CQT, shape (batch, frames, {config["features"]["n_bins"]})
-- Output `logits`: shape (batch, frames, {len(config["labels"])})
+- Input `audio`: float32 mono samples at {config["features"]["sample_rate"]} Hz,
+  shape (batch, samples)
+- Output `logits`: shape (batch, frames, {len(config["labels"])}), one frame every
+  {config["features"]["hop_length"]} samples
 
-Labels and feature settings are in `config.json`.
+Labels, in class order, and audio settings are in `config.json`.
 """
 
 

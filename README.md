@@ -73,5 +73,20 @@ pleng-chords pull YOUR-NAME/pleng-chords v0.1.0 models/v0.1.0
 
 A release holds `model.onnx` and `config.json` (labels, feature settings, metrics).
 
-**The ONNX model takes log-CQT features, not raw audio.** Whatever runs it must compute the
-same features as `pleng_chords.features.extract`, using the settings in `config.json`.
+## Running the model
+
+`model.onnx` takes raw audio. Feature extraction is built in, so an app only supplies samples.
+
+| | Name | Type | Shape |
+| --- | --- | --- | --- |
+| Input | `audio` | float32 | `(batch, samples)`, e.g. `(1, 220500)` for 10 seconds |
+| Output | `logits` | float32 | `(batch, frames, 25)` |
+
+- Audio must be **mono at 22,050 Hz**. The model cannot detect a wrong sample rate; it would
+  just return wrong chords. Resample 44.1 or 48 kHz audio with a proper (low-pass) resampler.
+- Any length works. Volume does not matter, because each clip is scaled by its own peak.
+- There are `(samples - 1) / 2048 + 1` frames (integer division). Frame `i` is centred on
+  `i * 2048 / 22050` seconds.
+- The chord of a frame is the index of its largest logit, looked up in `labels` in `config.json`.
+- The model was trained on whole songs. The lowest notes need about a second of audio and the
+  network looks about 3 seconds each way, so send whole songs or overlapping chunks.

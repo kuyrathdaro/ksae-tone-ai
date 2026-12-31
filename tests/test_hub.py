@@ -21,7 +21,11 @@ def api(monkeypatch):
 def model_dir(tmp_path):
     (tmp_path / "model.onnx").write_bytes(b"")
     (tmp_path / "config.json").write_text(json.dumps(
-        {"labels": ["N"], "features": {"n_bins": 168}, "metrics": {"val_frame_accuracy": 0.5}}
+        {
+            "labels": ["N"],
+            "features": {"sample_rate": 22050, "hop_length": 2048},
+            "metrics": {"val_frame_accuracy": 0.5},
+        }
     ))
     return tmp_path
 

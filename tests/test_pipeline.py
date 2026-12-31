@@ -6,10 +6,11 @@ import numpy as np
 import onnxruntime
 import pytest
 import soundfile
+import torch
 
 from pleng_chords.chords import IGNORE, LABELS
 from pleng_chords.data import frame_labels, pitch_shift, prepare
-from pleng_chords.export import export_onnx
+from pleng_chords.export import export_onnx, load_model
 from pleng_chords.features import FeatureConfig, extract
 from pleng_chords.train import train
 
@@ -66,7 +67,17 @@ def test_prepare_train_export(tmp_path):
     assert config["metrics"]["val_frame_accuracy"] > 0.8  # chance is 0.25
     assert not list((tmp_path / "model").glob("*.data"))
 
-    # What a consumer does: audio to features to ONNX to label.
-    features = extract(synth("A:min", 4), FeatureConfig(**config["features"]))
-    logits = onnxruntime.InferenceSession(model).run(None, {"features": features[None]})[0][0]
-    assert config["labels"][np.bincount(logits.argmax(-1)).argmax()] == "Am"
+    # What the app does: raw audio in, labels out.
+    clip = np.concatenate([synth("A:min", 4), synth("F", 4)]).astype(np.float32)
+    logits = onnxruntime.InferenceSession(model).run(None, {"audio": clip[None]})[0]
+    names = [config["labels"][i] for i in logits[0].argmax(-1)]
+    assert max(set(names[:43]), key=names[:43].count) == "Am"
+    assert max(set(names[43:]), key=names[43:].count) == "F"
+
+    # The same clip through PyTorch, both end to end and via the features used in training.
+    torch_model, _ = load_model(checkpoint)
+    with torch.no_grad():
+        end_to_end = torch_model(torch.from_numpy(clip[None])).numpy()
+        via_features = torch_model.network(torch.from_numpy(extract(clip, CONFIG)[None])).numpy()
+    np.testing.assert_allclose(logits, end_to_end, atol=1e-3, rtol=1e-3)
+    np.testing.assert_allclose(logits, via_features, atol=1e-3, rtol=1e-3)
