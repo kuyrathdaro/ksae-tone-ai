@@ -1,4 +1,4 @@
-"""Command line: pleng-chords prepare | train | export | push | pull."""
+"""Command line: pleng-chords guitarset | prepare | train | export | push | pull."""
 
 import argparse
 
@@ -6,6 +6,12 @@ import argparse
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="pleng-chords", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+
+    p = commands.add_parser("guitarset", help="GuitarSet .jams annotations to .lab files")
+    p.add_argument("annotation_dir")
+    p.add_argument("labels_dir")
+    p.add_argument("--audio", choices=("mic", "mix"), default="mic",
+                   help="the recording that the labels are named after")
 
     p = commands.add_parser("prepare", help="audio + .lab files to training features")
     p.add_argument("audio_dir")
@@ -42,7 +48,11 @@ def main(argv: list[str] | None = None) -> None:
     args = vars(parser.parse_args(argv))
     command = args.pop("command")
     # Imported here so that --help and push/pull do not load torch.
-    if command == "prepare":
+    if command == "guitarset":
+        from .guitarset import convert
+
+        print(f"Wrote {len(convert(**args))} .lab files")
+    elif command == "prepare":
         from .data import prepare
 
         prepare(**args)
