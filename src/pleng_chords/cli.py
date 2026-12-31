@@ -1,0 +1,68 @@
+"""Command line: pleng-chords prepare | train | export | push | pull."""
+
+import argparse
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="pleng-chords", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    p = commands.add_parser("prepare", help="audio + .lab files to training features")
+    p.add_argument("audio_dir")
+    p.add_argument("labels_dir")
+    p.add_argument("out_dir")
+    p.add_argument("--val-fraction", type=float, default=0.15)
+    p.add_argument("--seed", type=int, default=0)
+
+    p = commands.add_parser("train", help="train on prepared features")
+    p.add_argument("data_dir")
+    p.add_argument("out_dir")
+    p.add_argument("--epochs", type=int, default=60)
+    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--learning-rate", type=float, default=1e-3)
+    p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--seed", type=int, default=0)
+
+    p = commands.add_parser("export", help="checkpoint to ONNX")
+    p.add_argument("checkpoint")
+    p.add_argument("out_dir")
+
+    p = commands.add_parser("push", help="publish a version to Hugging Face")
+    p.add_argument("model_dir")
+    p.add_argument("repo_id")
+    p.add_argument("version")
+    p.add_argument("--public", dest="private", action="store_false",
+                   help="create the repo as public (no effect if it exists)")
+
+    p = commands.add_parser("pull", help="download a version from Hugging Face")
+    p.add_argument("repo_id")
+    p.add_argument("version")
+    p.add_argument("out_dir")
+
+    args = vars(parser.parse_args(argv))
+    command = args.pop("command")
+    # Imported here so that --help and push/pull do not load torch.
+    if command == "prepare":
+        from .data import prepare
+
+        prepare(**args)
+    elif command == "train":
+        from .train import train
+
+        print(train(**args))
+    elif command == "export":
+        from .export import export_onnx
+
+        print(export_onnx(**args))
+    elif command == "push":
+        from .hub import push
+
+        print(push(**args))
+    else:
+        from .hub import pull
+
+        print(pull(**args))
+
+
+if __name__ == "__main__":
+    main()
