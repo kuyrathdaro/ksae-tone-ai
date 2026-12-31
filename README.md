@@ -38,6 +38,23 @@ Each `.lab` line is `start end label`, in seconds, with
 Extended chords reduce to their triad (`A:min7` to `Am`). Chords that are neither major nor
 minor (sus, dim, aug) are left out of training and scoring. Shorthand such as `Am` is rejected.
 
+### GuitarSet
+
+[GuitarSet](https://zenodo.org/records/3371780) (CC BY 4.0, credit required) has its own `.jams`
+annotations. Convert them to `.lab` files named after the microphone recordings:
+
+```sh
+pleng-chords guitarset annotation/ labels/
+pleng-chords prepare audio_mono-mic/ labels/ data/features
+```
+
+This uses the lead-sheet chords of the 180 comping excerpts (about 90 minutes). The 180 solo
+excerpts are skipped, because they are melodies that do not play the chords. `prepare` reports
+them as files without a partner. Notebook 1 has an optional cell that does the same conversion.
+
+`prepare` splits by file at random, so the same player and progression can be in both training
+and validation. Validation accuracy on GuitarSet is therefore too optimistic.
+
 ## Train on Kaggle
 
 1. Upload your audio and labels as a Kaggle dataset.
