@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pleng-chords-ai"
+version = "0.1.0"
+description = "Training pipeline for the Pleng Chords chord-detection model"
+readme = "README.md"
+requires-python = ">=3.10"
+# Lower bounds only: Kaggle ships its own CUDA build of torch, which must not be replaced.
+dependencies = [
+    "huggingface-hub>=0.24",
+    "librosa>=0.10",
+    "numpy>=1.26",
+    "onnx>=1.16",
+    "onnxruntime>=1.18",
+    "onnxscript>=0.3",
+    "torch>=2.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+pleng-chords = "pleng_chords.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pleng_chords"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,22 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+build/
+dist/
+
+# Secrets
+.env
+kaggle.json
+
+# Datasets and model files live on Kaggle / Hugging Face, not in git
+/data/*
+!/data/.gitkeep
+/runs/
+/models/
+*.pt
+*.onnx
+*.onnx.data
+*.npz
