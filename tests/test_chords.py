@@ -1,6 +1,6 @@
 import pytest
 
-from pleng_chords.chords import IGNORE, LABELS, label_to_id, transpose_id
+from ksae_tone.chords import IGNORE, LABELS, label_to_id, transpose_id
 
 
 @pytest.mark.parametrize(

@@ -8,11 +8,11 @@ import pytest
 import soundfile
 import torch
 
-from pleng_chords.chords import IGNORE, LABELS
-from pleng_chords.data import frame_labels, pitch_shift, prepare
-from pleng_chords.export import export_onnx, load_model
-from pleng_chords.features import FeatureConfig, extract
-from pleng_chords.train import train
+from ksae_tone.chords import IGNORE, LABELS
+from ksae_tone.data import frame_labels, pitch_shift, prepare
+from ksae_tone.export import export_onnx, load_model
+from ksae_tone.features import FeatureConfig, extract
+from ksae_tone.train import train
 
 CONFIG = FeatureConfig()
 CHORDS = {"C": (0, 4, 7), "A:min": (9, 12, 16), "F": (5, 9, 12), "G": (7, 11, 14)}

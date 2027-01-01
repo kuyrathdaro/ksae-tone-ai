@@ -2,7 +2,7 @@ import librosa
 import numpy as np
 import pytest
 
-from pleng_chords.features import FeatureConfig, extract
+from ksae_tone.features import FeatureConfig, extract
 
 CONFIG = FeatureConfig()
 

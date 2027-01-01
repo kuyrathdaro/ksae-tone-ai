@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pleng-chords-ai"
+name = "ksae-tone-ai"
 version = "0.1.0"
-description = "Training pipeline for the Pleng Chords chord-detection model"
+description = "Training pipeline for the Ksae Tone chord-detection model"
 readme = "README.md"
 requires-python = ">=3.10"
 # Lower bounds only: Kaggle ships its own CUDA build of torch, which must not be replaced.
@@ -23,10 +23,10 @@ dependencies = [
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
-pleng-chords = "pleng_chords.cli:main"
+ksae-tone = "ksae_tone.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/pleng_chords"]
+packages = ["src/ksae_tone"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

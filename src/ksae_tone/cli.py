@@ -1,10 +1,10 @@
-"""Command line: pleng-chords guitarset | prepare | train | export | push | pull."""
+"""Command line: ksae-tone guitarset | prepare | train | export | push | pull."""
 
 import argparse
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="pleng-chords", description=__doc__)
+    parser = argparse.ArgumentParser(prog="ksae-tone", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
     p = commands.add_parser("guitarset", help="GuitarSet .jams annotations to .lab files")
