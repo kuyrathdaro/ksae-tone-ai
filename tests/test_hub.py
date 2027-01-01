@@ -5,7 +5,7 @@ from unittest.mock import create_autospec
 import pytest
 from huggingface_hub import HfApi
 
-from pleng_chords import hub
+from ksae_tone import hub
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
-# pleng-chords-ai
+# ksae-tone-ai
 
-Training pipeline for the Pleng Chords chord-detection model: data preparation, training on
+Training pipeline for the Ksae Tone chord-detection model: data preparation, training on
 Kaggle, ONNX export, and versioned releases on Hugging Face.
 
 The model labels each ~93 ms audio frame with one of 25 classes: 12 major triads, 12 minor
@@ -11,7 +11,7 @@ triads, or no chord (`N`).
 | Path | Contents |
 | --- | --- |
 | `notebooks/` | Kaggle notebooks: `01_prepare_data`, `02_train_export` |
-| `src/pleng_chords/` | The pipeline code that the notebooks and the command line use |
+| `src/ksae_tone/` | The pipeline code that the notebooks and the command line use |
 | `tests/` | Unit tests and an end-to-end run on synthetic audio |
 | `data/` | Local datasets (not committed) |
 | `api/` | Empty, reserved for the backend |
@@ -44,8 +44,8 @@ minor (sus, dim, aug) are left out of training and scoring. Shorthand such as `A
 annotations. Convert them to `.lab` files named after the microphone recordings:
 
 ```sh
-pleng-chords guitarset annotation/ labels/
-pleng-chords prepare audio_mono-mic/ labels/ data/features
+ksae-tone guitarset annotation/ labels/
+ksae-tone prepare audio_mono-mic/ labels/ data/features
 ```
 
 This uses the lead-sheet chords of the 180 comping excerpts (about 90 minutes). The 180 solo
@@ -72,9 +72,9 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 
-pleng-chords prepare data/audio data/labels data/features
-pleng-chords train data/features runs/first
-pleng-chords export runs/first/best.pt models/first
+ksae-tone prepare data/audio data/labels data/features
+ksae-tone train data/features runs/first
+ksae-tone export runs/first/best.pt models/first
 ```
 
 ## Model versions
@@ -84,8 +84,8 @@ Hugging Face model repo, and publishing refuses to reuse a tag. New repos are pr
 you pass `--public`. Set `HF_TOKEN` first.
 
 ```sh
-pleng-chords push models/first YOUR-NAME/pleng-chords v0.1.0
-pleng-chords pull YOUR-NAME/pleng-chords v0.1.0 models/v0.1.0
+ksae-tone push models/first YOUR-NAME/ksae-tone v0.1.0
+ksae-tone pull YOUR-NAME/ksae-tone v0.1.0 models/v0.1.0
 ```
 
 A release holds `model.onnx` and `config.json` (labels, feature settings, metrics).

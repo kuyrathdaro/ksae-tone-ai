@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from pleng_chords.chords import label_to_id
-from pleng_chords.data import read_lab
-from pleng_chords.guitarset import convert
+from ksae_tone.chords import label_to_id
+from ksae_tone.data import read_lab
+from ksae_tone.guitarset import convert
 
 LEAD_SHEET = [(0.0, 2.5, "D#:maj"), (2.5, 2.5, "G:hdim7"), (5.0, 2.5, "C:min")]
 

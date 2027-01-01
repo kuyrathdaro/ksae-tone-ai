@@ -1,6 +1,6 @@
 # Instructions for coding agents
 
-Training pipeline for the Pleng Chords chord-detection model: it turns audio and chord labels
+Training pipeline for the Ksae Tone chord-detection model: it turns audio and chord labels
 into features, trains a small network on Kaggle, exports it to ONNX, and publishes versions on
 Hugging Face. [README.md](README.md) has the layout, data format, Kaggle steps, release commands
 and model input and output. Read it first, and update it when a change makes it wrong.
