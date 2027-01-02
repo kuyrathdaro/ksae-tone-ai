@@ -84,7 +84,25 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--smooth-frames", type=int, default=5)
     p.add_argument("--min-duration", type=float, default=0.35)
     p.add_argument("--bass-threshold", type=float, default=0.5)
+    p.add_argument("--hmm-penalty", type=float, default=2.0,
+                   help="Viterbi transition penalty for chord stability (0 disables HMM)")
+    p.add_argument("--no-beat-sync", dest="beat_sync", action="store_false",
+                   help="disable beat-synced probability pooling")
+    p.add_argument("--separate", action="store_true",
+                   help="remove vocals/drums with optional demucs before predicting chords")
     p.add_argument("--json", dest="as_json", action="store_true", help="print JSON output")
+
+    p = commands.add_parser("eval", help="score an ONNX model on paired audio + .lab songs")
+    p.add_argument("audio_dir")
+    p.add_argument("labels_dir")
+    p.add_argument("model_dir")
+    p.add_argument("--smooth-frames", type=int, default=5)
+    p.add_argument("--min-duration", type=float, default=0.35)
+    p.add_argument("--bass-threshold", type=float, default=0.5)
+    p.add_argument("--hmm-penalty", type=float, default=2.0)
+    p.add_argument("--no-beat-sync", dest="beat_sync", action="store_false")
+    p.add_argument("--separate", action="store_true")
+    p.add_argument("--json", dest="as_json", action="store_true", help="print full JSON report")
 
     p = commands.add_parser("push", help="publish a version to Hugging Face")
     p.add_argument("model_dir")
@@ -100,7 +118,7 @@ def main(argv: list[str] | None = None) -> None:
 
     args = vars(parser.parse_args(argv))
     command = args.pop("command")
-    # Imported here so that --help, aam, guitarset, predict, and push/pull do not load torch.
+    # Imported here so that --help, aam, guitarset, predict, eval, and push/pull do not load torch.
     if command == "aam":
         from .aam import convert
 
@@ -153,6 +171,30 @@ def main(argv: list[str] | None = None) -> None:
                 else:
                     label = seg[mode]
                 print(f"{seg['start']:7.3f}  {seg['end']:7.3f}  {label}")
+    elif command == "eval":
+        from .evaluate import evaluate_directory
+
+        as_json = args.pop("as_json")
+        report = evaluate_directory(**args)
+        if as_json:
+            print(json.dumps(report, indent=2))
+        else:
+            ov = report["overall"]
+            print(
+                f"Evaluated {ov['songs']} song(s) ({ov['evaluated_seconds']:.1f}s) "
+                f"with model {report['model_version']}:"
+            )
+            print(
+                f"  Basic: {ov['basic_accuracy'] * 100:5.1f}%  |  "
+                f"Rich: {ov['rich_accuracy'] * 100:5.1f}%  |  "
+                f"Root: {ov['root_accuracy'] * 100:5.1f}%  |  "
+                f"Bass: {ov['bass_accuracy'] * 100:5.1f}%"
+            )
+            if ov["n_accuracy"] is not None:
+                print(f"  No-Chord (N): {ov['n_accuracy'] * 100:5.1f}%")
+            print(
+                f"  Segments: {ov['pred_segments']} predicted vs {ov['ref_segments']} reference"
+            )
     elif command == "push":
         from .hub import push
 

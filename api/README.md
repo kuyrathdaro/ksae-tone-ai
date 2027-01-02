@@ -42,6 +42,7 @@ Environment variables:
 | `KSAE_MAX_UPLOAD_MB` | `100` | Maximum uploaded file size in MB |
 | `KSAE_MAX_DURATION_SEC` | `900` | Maximum audio/video duration in seconds (15 minutes) |
 | `KSAE_MAX_CONCURRENT_ANALYSES` | `2` | Maximum simultaneous `/analyze` jobs before returning HTTP `429` |
+| `KSAE_ENABLE_SEPARATION` | `false` | Opt-in to allow `?separate=true` vocal/drum removal via optional `demucs` |
 | `KSAE_CORS_ORIGINS` | `*` | Comma-separated allowed CORS origins (set explicit origins in production) |
 | `KSAE_API_KEY` | *(unset)* | Optional secret required in `X-API-Key` for guest calls to `/analyze`, `/config`, `/api/quota`, and `POST /api/wishes` |
 | `KSAE_TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so `X-Forwarded-For` and `X-Forwarded-Proto` are honored |
@@ -100,7 +101,9 @@ secret environment variables.
   `sha256`, `decoder_defaults`).
 - `GET /api/quota` — Remaining daily analyze & song-request quota for the caller.
 - `POST /analyze` — Upload audio or MV (`multipart/form-data`, field `file`). Optional query params:
-  `title`, `transpose` (`-12..12`), `smooth_frames`, `min_duration`, `bass_threshold`, `save`.
+  `title`, `transpose` (`-12..12`), `smooth_frames`, `min_duration`, `bass_threshold`,
+  `hmm_penalty` (`0..10`), `beat_sync` (`true|false`), `separate` (`true|false`, requires
+  `KSAE_ENABLE_SEPARATION=true`), `save`.
 - `GET /api/songs/public` — Browse/search (`?q=`) Moderator-verified chord sheets.
 - `POST /api/wishes` & `GET /api/wishes/public` — Submit (rate-limited) and view song requests.
 

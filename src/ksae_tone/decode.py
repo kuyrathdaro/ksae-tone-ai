@@ -51,6 +51,11 @@ _MINOR_KEY_DIATONIC = {
 }
 
 
+_EPS = 1e-7
+_NUM_NON_N_ROOTS = len(NOTES)
+_NUM_NON_N_QUALITIES = len(QUALITIES) - 1
+
+
 def _softmax(logits: np.ndarray) -> np.ndarray:
     shifted = logits - logits.max(axis=-1, keepdims=True)
     exp = np.exp(shifted)
@@ -73,6 +78,114 @@ def _smooth_probs(probs: np.ndarray, window: int) -> np.ndarray:
     return out
 
 
+def viterbi_decode(
+    log_probs: np.ndarray,
+    transition_penalty: float = 2.0,
+    step_penalties: np.ndarray | None = None,
+) -> np.ndarray:
+    """Find the highest-scoring state path with a uniform change penalty per step in O(T * C)."""
+    scores = np.asarray(log_probs, dtype=np.float64)
+    n_steps, n_states = scores.shape
+    if n_steps == 0:
+        return np.empty(0, dtype=np.int64)
+    if n_steps == 1 or (transition_penalty <= 0.0 and step_penalties is None):
+        return scores.argmax(axis=1).astype(np.int64)
+
+    dp = np.empty((n_steps, n_states), dtype=np.float64)
+    back = np.empty((n_steps, n_states), dtype=np.int64)
+    state_ids = np.arange(n_states, dtype=np.int64)
+    dp[0] = scores[0]
+    back[0] = state_ids
+
+    for t in range(1, n_steps):
+        penalty = (
+            max(0.0, float(step_penalties[t]))
+            if step_penalties is not None
+            else max(0.0, float(transition_penalty))
+        )
+        prev = dp[t - 1]
+        best_prev_idx = int(prev.argmax())
+        switch_val = prev[best_prev_idx] - penalty
+        stay_wins = prev >= switch_val
+        dp[t] = np.where(stay_wins, prev, switch_val) + scores[t]
+        back[t] = np.where(stay_wins, state_ids, best_prev_idx)
+
+    path = np.empty(n_steps, dtype=np.int64)
+    path[-1] = int(dp[-1].argmax())
+    for t in range(n_steps - 2, -1, -1):
+        path[t] = back[t + 1, path[t + 1]]
+    return path
+
+
+def _build_decode_units(
+    n_frames: int,
+    *,
+    beats: list[dict] | None,
+    frame_seconds: float | None,
+    beat_sync: bool,
+    max_beat_span_seconds: float = 2.0,
+) -> list[tuple[int, int, bool]]:
+    """Partition ``0..n_frames`` into beat spans (or single frames outside beat-tracked music)."""
+    if (
+        not beat_sync
+        or not beats
+        or len(beats) < 2
+        or frame_seconds is None
+        or frame_seconds <= 0
+    ):
+        return [(i, i + 1, False) for i in range(n_frames)]
+
+    boundaries = [0]
+    for beat in beats:
+        idx = int(round(float(beat["time"]) / frame_seconds))
+        if 0 < idx < n_frames and idx > boundaries[-1]:
+            boundaries.append(idx)
+    if boundaries[-1] < n_frames:
+        boundaries.append(n_frames)
+
+    if len(boundaries) <= 2:
+        return [(i, i + 1, False) for i in range(n_frames)]
+
+    units: list[tuple[int, int, bool]] = []
+    for start, end in zip(boundaries[:-1], boundaries[1:], strict=True):
+        if (end - start) * frame_seconds > max_beat_span_seconds:
+            # Keep long non-beat spans (e.g. MV dialogue intros) at frame resolution.
+            for idx in range(start, end):
+                units.append((idx, idx + 1, False))
+        else:
+            units.append((start, end, True))
+    return units
+
+
+def _basic_log_probs(root_probs: np.ndarray, qual_probs: np.ndarray) -> np.ndarray:
+    """Build 25-class Basic log-probabilities: ``[N, C..B maj, Cm..Bm min]``."""
+    p_root_n = root_probs[:, NO_CHORD]
+    p_qual_n = qual_probs[:, NO_CHORD]
+    p_n = np.clip(p_root_n + p_qual_n - p_root_n * p_qual_n, _EPS, 1.0)
+    p_maj = np.clip(qual_probs[:, _MAJOR_INDICES].sum(axis=1), _EPS, 1.0)
+    p_min = np.clip(qual_probs[:, _MINOR_INDICES].sum(axis=1), _EPS, 1.0)
+
+    probs = np.empty((len(root_probs), 1 + 2 * _NUM_NON_N_ROOTS), dtype=np.float64)
+    probs[:, 0] = p_n
+    probs[:, 1 : 1 + _NUM_NON_N_ROOTS] = root_probs[:, 1:] * p_maj[:, None]
+    probs[:, 1 + _NUM_NON_N_ROOTS :] = root_probs[:, 1:] * p_min[:, None]
+    probs = np.clip(probs, _EPS, 1.0)
+    probs /= probs.sum(axis=1, keepdims=True)
+    return np.log(probs)
+
+
+def _joint_rich_log_probs(root_probs: np.ndarray, qual_probs: np.ndarray) -> np.ndarray:
+    """Build 157-class joint ``(root, quality)`` log-probabilities (``0 = N``)."""
+    log_r = np.log(np.clip(root_probs, _EPS, 1.0))
+    log_q = np.log(np.clip(qual_probs, _EPS, 1.0))
+    n_steps = len(root_probs)
+    scores = np.empty((n_steps, 1 + _NUM_NON_N_ROOTS * _NUM_NON_N_QUALITIES), dtype=np.float64)
+    scores[:, 0] = log_r[:, NO_CHORD] + log_q[:, NO_CHORD]
+    joint = log_r[:, 1:, None] + log_q[:, None, 1:]
+    scores[:, 1:] = joint.reshape(n_steps, _NUM_NON_N_ROOTS * _NUM_NON_N_QUALITIES)
+    return scores
+
+
 def decode_frames_detailed(
     root_logits: np.ndarray,
     quality_logits: np.ndarray,
@@ -81,6 +194,10 @@ def decode_frames_detailed(
     smooth_frames: int = 5,
     bass_threshold: float = 0.5,
     transpose: int = 0,
+    hmm_penalty: float = 0.0,
+    beat_sync: bool = False,
+    beats: list[dict] | None = None,
+    frame_seconds: float | None = None,
 ) -> list[dict]:
     """Decode frame-level logits ``(frames, C)`` into detailed per-frame chord dictionaries."""
     root_probs = _smooth_probs(_softmax(np.asarray(root_logits, dtype=np.float32)), smooth_frames)
@@ -89,46 +206,114 @@ def decode_frames_detailed(
     )
     bass_probs = _smooth_probs(_softmax(np.asarray(bass_logits, dtype=np.float32)), smooth_frames)
 
-    frames: list[dict] = []
-    for i in range(len(root_probs)):
-        root_id = int(root_probs[i].argmax())
+    n_frames = len(root_probs)
+    if n_frames == 0:
+        return []
 
-        # Basic mode: sum probabilities across major-family vs minor-family qualities.
-        p_n = float(qual_probs[i, NO_CHORD])
-        p_maj = float(qual_probs[i, _MAJOR_INDICES].sum())
-        p_min = float(qual_probs[i, _MINOR_INDICES].sum())
-        if root_id == NO_CHORD or p_n >= max(p_maj, p_min):
+    use_sequence_decoder = hmm_penalty > 0.0 or (beat_sync and bool(beats))
+    if not use_sequence_decoder:
+        frames: list[dict] = []
+        for i in range(n_frames):
+            root_id = int(root_probs[i].argmax())
+
+            # Basic mode: sum probabilities across major-family vs minor-family qualities.
+            p_n = float(qual_probs[i, NO_CHORD])
+            p_maj = float(qual_probs[i, _MAJOR_INDICES].sum())
+            p_min = float(qual_probs[i, _MINOR_INDICES].sum())
+            if root_id == NO_CHORD or p_n >= max(p_maj, p_min):
+                basic = "N"
+            else:
+                basic = format_chord(
+                    root_id,
+                    _MIN_ID if p_min > p_maj else _MAJ_ID,
+                    mode="basic",
+                    semitones=transpose,
+                )
+
+            # Rich mode: full root + quality + confident slash bass.
+            qual_id = int(qual_probs[i].argmax())
+            if root_id == NO_CHORD or qual_id == NO_CHORD:
+                rich = "N"
+                root_name = quality_name = bass_name = None
+                confidence = float(max(root_probs[i, NO_CHORD], qual_probs[i, NO_CHORD]))
+            else:
+                best_bass = 1 + int(bass_probs[i, 1:].argmax())
+                bass_id = best_bass if bass_probs[i, best_bass] >= bass_threshold else root_id
+                rich = format_chord(root_id, qual_id, bass_id, mode="rich", semitones=transpose)
+                root_name = NOTES[(root_id - 1 + transpose) % 12]
+                quality_name = QUALITIES[qual_id]
+                bass_name = NOTES[(bass_id - 1 + transpose) % 12]
+                confidence = float(0.5 * (root_probs[i, root_id] + qual_probs[i, qual_id]))
+
+            frames.append(
+                {
+                    "basic": basic,
+                    "rich": rich,
+                    "root": root_name,
+                    "quality": quality_name,
+                    "bass": bass_name,
+                    "confidence": confidence,
+                }
+            )
+        return frames
+
+    units = _build_decode_units(
+        n_frames, beats=beats, frame_seconds=frame_seconds, beat_sync=beat_sync
+    )
+    n_units = len(units)
+    u_root = np.empty((n_units, root_probs.shape[1]), dtype=np.float32)
+    u_qual = np.empty((n_units, qual_probs.shape[1]), dtype=np.float32)
+    u_bass = np.empty((n_units, bass_probs.shape[1]), dtype=np.float32)
+    penalties = np.empty(n_units, dtype=np.float64)
+    for idx, (start, end, is_beat) in enumerate(units):
+        u_root[idx] = root_probs[start:end].mean(axis=0)
+        u_qual[idx] = qual_probs[start:end].mean(axis=0)
+        u_bass[idx] = bass_probs[start:end].mean(axis=0)
+        # Allow chord changes more naturally at beat boundaries than mid-beat frames.
+        penalties[idx] = (hmm_penalty * 0.5) if is_beat else hmm_penalty
+
+    basic_path = viterbi_decode(_basic_log_probs(u_root, u_qual), step_penalties=penalties)
+    rich_path = viterbi_decode(_joint_rich_log_probs(u_root, u_qual), step_penalties=penalties)
+
+    frames = []
+    for idx, (start, end, _is_beat) in enumerate(units):
+        b_state = int(basic_path[idx])
+        if b_state == 0:
             basic = "N"
+        elif b_state <= _NUM_NON_N_ROOTS:
+            basic = format_chord(b_state, _MAJ_ID, mode="basic", semitones=transpose)
         else:
             basic = format_chord(
-                root_id, _MIN_ID if p_min > p_maj else _MAJ_ID, mode="basic", semitones=transpose
+                b_state - _NUM_NON_N_ROOTS, _MIN_ID, mode="basic", semitones=transpose
             )
 
-        # Rich mode: full root + quality + confident slash bass.
-        qual_id = int(qual_probs[i].argmax())
-        if root_id == NO_CHORD or qual_id == NO_CHORD:
+        r_state = int(rich_path[idx])
+        if r_state == 0:
             rich = "N"
             root_name = quality_name = bass_name = None
-            confidence = float(max(root_probs[i, NO_CHORD], qual_probs[i, NO_CHORD]))
+            confidence = float(max(u_root[idx, NO_CHORD], u_qual[idx, NO_CHORD]))
         else:
-            best_bass = 1 + int(bass_probs[i, 1:].argmax())
-            bass_id = best_bass if bass_probs[i, best_bass] >= bass_threshold else root_id
+            zero_based = r_state - 1
+            root_id = 1 + zero_based // _NUM_NON_N_QUALITIES
+            qual_id = 1 + zero_based % _NUM_NON_N_QUALITIES
+            best_bass = 1 + int(u_bass[idx, 1:].argmax())
+            bass_id = best_bass if u_bass[idx, best_bass] >= bass_threshold else root_id
             rich = format_chord(root_id, qual_id, bass_id, mode="rich", semitones=transpose)
             root_name = NOTES[(root_id - 1 + transpose) % 12]
             quality_name = QUALITIES[qual_id]
             bass_name = NOTES[(bass_id - 1 + transpose) % 12]
-            confidence = float(0.5 * (root_probs[i, root_id] + qual_probs[i, qual_id]))
+            confidence = float(0.5 * (u_root[idx, root_id] + u_qual[idx, qual_id]))
 
-        frames.append(
-            {
-                "basic": basic,
-                "rich": rich,
-                "root": root_name,
-                "quality": quality_name,
-                "bass": bass_name,
-                "confidence": confidence,
-            }
-        )
+        unit_detail = {
+            "basic": basic,
+            "rich": rich,
+            "root": root_name,
+            "quality": quality_name,
+            "bass": bass_name,
+            "confidence": confidence,
+        }
+        for _ in range(end - start):
+            frames.append(dict(unit_detail))
     return frames
 
 
@@ -140,6 +325,10 @@ def decode_frames(
     smooth_frames: int = 5,
     bass_threshold: float = 0.5,
     transpose: int = 0,
+    hmm_penalty: float = 0.0,
+    beat_sync: bool = False,
+    beats: list[dict] | None = None,
+    frame_seconds: float | None = None,
 ) -> tuple[list[str], list[str]]:
     """Decode frame-level logits ``(frames, C)`` into aligned ``(basic, rich)`` chord lists."""
     detailed = decode_frames_detailed(
@@ -149,6 +338,10 @@ def decode_frames(
         smooth_frames=smooth_frames,
         bass_threshold=bass_threshold,
         transpose=transpose,
+        hmm_penalty=hmm_penalty,
+        beat_sync=beat_sync,
+        beats=beats,
+        frame_seconds=frame_seconds,
     )
     return [f["basic"] for f in detailed], [f["rich"] for f in detailed]
 
@@ -536,19 +729,36 @@ class ChordPredictor:
         self,
         audio: np.ndarray,
         *,
+        harmonic_audio: np.ndarray | None = None,
         transpose: int = 0,
         smooth_frames: int = 5,
         min_duration: float = 0.35,
         bass_threshold: float = 0.5,
+        hmm_penalty: float = 2.0,
+        beat_sync: bool = True,
         include_beats: bool = True,
         waveform_bins: int = 160,
     ) -> dict:
         samples = np.asarray(audio, dtype=np.float32)
         if samples.ndim != 1 or samples.size == 0:
             raise ValueError("Audio must be a non-empty 1D mono array")
+        chord_samples = (
+            np.asarray(harmonic_audio, dtype=np.float32)
+            if harmonic_audio is not None
+            else samples
+        )
+        if chord_samples.ndim != 1 or chord_samples.size == 0:
+            raise ValueError("Harmonic audio must be a non-empty 1D mono array")
         duration = round(samples.size / self.sample_rate, 3)
+
+        # Detect beats on the full mix (drums improve beat tracking), then decode chords.
+        bpm, beats = detect_beats(samples, self.sample_rate) if include_beats else (None, [])
+        tuning_cents = (
+            estimate_tuning_cents(chord_samples, self.sample_rate) if include_beats else 0.0
+        )
+
         root_logits, quality_logits, bass_logits = self.session.run(
-            list(OUTPUT_NAMES), {"audio": samples[None]}
+            list(OUTPUT_NAMES), {"audio": chord_samples[None]}
         )
         frame_details = decode_frames_detailed(
             root_logits[0],
@@ -557,9 +767,11 @@ class ChordPredictor:
             smooth_frames=smooth_frames,
             bass_threshold=bass_threshold,
             transpose=transpose,
+            hmm_penalty=hmm_penalty,
+            beat_sync=beat_sync and include_beats,
+            beats=beats,
+            frame_seconds=self.frame_seconds,
         )
-        bpm, beats = detect_beats(samples, self.sample_rate) if include_beats else (None, [])
-        tuning_cents = estimate_tuning_cents(samples, self.sample_rate) if include_beats else 0.0
         chords = merge_segments(
             [f["basic"] for f in frame_details],
             [f["rich"] for f in frame_details],
@@ -585,6 +797,7 @@ class ChordPredictor:
                 "time_signature": 4,
                 "key": key_info,
                 "tuning_cents": tuning_cents,
+                "separated": harmonic_audio is not None,
             },
             "capo_suggestions": suggest_capos(chords, key_info),
             "unique_chords": unique_chords_summary(chords),
@@ -599,9 +812,15 @@ class ChordPredictor:
         *,
         max_duration: float | None = None,
         timeout: float | None = 60.0,
+        separate: bool = False,
         **kwargs,
     ) -> dict:
         audio = load_audio(
             path, sample_rate=self.sample_rate, max_duration=max_duration, timeout=timeout
         )
-        return self.predict_audio(audio, **kwargs)
+        harmonic = None
+        if separate:
+            from .separate import separate_harmonic_audio
+
+            harmonic = separate_harmonic_audio(audio, self.sample_rate)
+        return self.predict_audio(audio, harmonic_audio=harmonic, **kwargs)
