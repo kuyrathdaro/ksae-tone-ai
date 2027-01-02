@@ -1,4 +1,4 @@
-"""Training loop."""
+"""Training loop for structured (root, quality, bass) chord recognition."""
 
 from pathlib import Path
 
@@ -6,9 +6,13 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
-from .chords import IGNORE, LABELS
+from .chords import BASSES, IGNORE, NO_CHORD, QUALITIES, ROOTS, quality_to_basic
 from .data import ChordDataset, load_manifest
 from .model import ChordNet
+
+_QUALITY_TO_BASIC = torch.tensor(
+    [quality_to_basic(i) for i in range(len(QUALITIES))], dtype=torch.long
+)
 
 
 def pick_device() -> str:
@@ -16,18 +20,50 @@ def pick_device() -> str:
 
 
 @torch.no_grad()
-def evaluate(model: ChordNet, loader: DataLoader, device: str) -> float:
-    """Fraction of labelled frames predicted correctly (major/minor/N vocabulary)."""
+def evaluate(model: ChordNet, loader: DataLoader, device: str) -> dict[str, float]:
+    """Compute root, basic (maj/min/N), rich (root+quality+bass), and bass frame accuracies."""
     model.eval()
-    correct = total = 0
+    root_ok = basic_ok = rich_ok = bass_ok = total = 0
     for features, labels in loader:
-        predicted = model(features.to(device)).argmax(-1).cpu()
-        known = labels != IGNORE
-        correct += int((predicted[known] == labels[known]).sum())
+        root_logits, quality_logits, bass_logits = model(features.to(device))
+        pred_root = root_logits.argmax(-1).cpu()
+        pred_qual = quality_logits.argmax(-1).cpu()
+        pred_bass = bass_logits.argmax(-1).cpu()
+
+        true_root = labels[..., 0]
+        true_qual = labels[..., 1]
+        true_bass = labels[..., 2]
+        known = true_root != IGNORE
+        if not known.any():
+            continue
+
+        pr, pq, pb = pred_root[known], pred_qual[known], pred_bass[known]
+        tr, tq, tb = true_root[known], true_qual[known], true_bass[known]
+
+        pred_n = (pr == NO_CHORD) | (pq == NO_CHORD)
+        true_n = tr == NO_CHORD
+
+        root_ok += int((pr == tr).sum())
+        bass_ok += int((pb == tb).sum())
+
+        basic_match = (true_n & pred_n) | (
+            ~true_n & ~pred_n & (pr == tr) & (_QUALITY_TO_BASIC[pq] == _QUALITY_TO_BASIC[tq])
+        )
+        rich_match = (true_n & pred_n) | (
+            ~true_n & ~pred_n & (pr == tr) & (pq == tq) & (pb == tb)
+        )
+        basic_ok += int(basic_match.sum())
+        rich_ok += int(rich_match.sum())
         total += int(known.sum())
+
     if total == 0:
         raise ValueError("The validation songs have no usable chord labels")
-    return correct / total
+    return {
+        "root_accuracy": root_ok / total,
+        "basic_accuracy": basic_ok / total,
+        "rich_accuracy": rich_ok / total,
+        "bass_accuracy": bass_ok / total,
+    }
 
 
 def train(
@@ -41,7 +77,7 @@ def train(
     seed: int = 0,
     device: str | None = None,
 ) -> Path:
-    """Train and return the path of the checkpoint with the best validation accuracy."""
+    """Train and return the path of the checkpoint with the best validation rich accuracy."""
     torch.manual_seed(seed)
     device = device or pick_device()
     manifest = load_manifest(data_dir)
@@ -66,12 +102,22 @@ def train(
         model.train()
         loss_sum = frames = 0
         for features, labels in train_loader:
-            known = int((labels != IGNORE).sum())
+            known = int((labels[..., 0] != IGNORE).sum())
             if known == 0:
                 continue
-            logits = model(features.to(device))
-            loss = F.cross_entropy(
-                logits.flatten(0, 1), labels.to(device).flatten(), ignore_index=IGNORE
+            root_logits, quality_logits, bass_logits = model(features.to(device))
+            targets = labels.to(device)
+            loss = (
+                F.cross_entropy(
+                    root_logits.flatten(0, 1), targets[..., 0].flatten(), ignore_index=IGNORE
+                )
+                + F.cross_entropy(
+                    quality_logits.flatten(0, 1), targets[..., 1].flatten(), ignore_index=IGNORE
+                )
+                + 0.5
+                * F.cross_entropy(
+                    bass_logits.flatten(0, 1), targets[..., 2].flatten(), ignore_index=IGNORE
+                )
             )
             optimizer.zero_grad()
             loss.backward()
@@ -82,8 +128,13 @@ def train(
         if frames == 0:
             raise ValueError("The training songs have no usable chord labels")
 
-        accuracy = evaluate(model, val_loader, device)
-        print(f"epoch {epoch}/{epochs}  loss {loss_sum / frames:.4f}  val_acc {accuracy:.4f}")
+        metrics = evaluate(model, val_loader, device)
+        accuracy = metrics["rich_accuracy"]
+        print(
+            f"epoch {epoch}/{epochs}  loss {loss_sum / frames:.4f}"
+            f"  basic {metrics['basic_accuracy']:.4f}  rich {accuracy:.4f}"
+            f"  bass {metrics['bass_accuracy']:.4f}"
+        )
         if accuracy > best:
             best = accuracy
             torch.save(
@@ -91,8 +142,19 @@ def train(
                     "state_dict": model.state_dict(),
                     "model": model.config,
                     "features": feature_config,
-                    "labels": list(LABELS),
-                    "metrics": {"val_frame_accuracy": accuracy, "epoch": epoch},
+                    "vocab": {
+                        "roots": list(ROOTS),
+                        "qualities": list(QUALITIES),
+                        "basses": list(BASSES),
+                    },
+                    "metrics": {
+                        "val_frame_accuracy": accuracy,
+                        "val_root_accuracy": metrics["root_accuracy"],
+                        "val_basic_accuracy": metrics["basic_accuracy"],
+                        "val_rich_accuracy": accuracy,
+                        "val_bass_accuracy": metrics["bass_accuracy"],
+                        "epoch": epoch,
+                    },
                 },
                 checkpoint,
             )

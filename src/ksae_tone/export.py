@@ -11,16 +11,18 @@ from torch import nn
 from .features import FeatureConfig, LogCQT
 from .model import ChordNet
 
+OUTPUT_NAMES = ("root_logits", "quality_logits", "bass_logits")
+
 
 class AudioChordNet(nn.Module):
-    """What the app runs: mono audio (batch, samples) to logits (batch, frames, classes)."""
+    """What the app runs: mono audio (batch, samples) to structured chord logits."""
 
     def __init__(self, features: LogCQT, network: ChordNet):
         super().__init__()
         self.features = features
         self.network = network
 
-    def forward(self, audio: torch.Tensor) -> torch.Tensor:
+    def forward(self, audio: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         return self.network(self.features(audio))
 
 
@@ -43,12 +45,12 @@ def export_onnx(checkpoint: str | Path, out_dir: str | Path) -> Path:
         (torch.randn(2, 100_000),),
         path,
         input_names=["audio"],
-        output_names=["logits"],
+        output_names=list(OUTPUT_NAMES),
         dynamic_shapes={"audio": {0: torch.export.Dim("batch"), 1: torch.export.Dim("samples")}},
         dynamo=True,
         external_data=False,  # one self-contained file
     )
-    config = {key: saved[key] for key in ("labels", "features", "model", "metrics")}
+    config = {key: saved[key] for key in ("vocab", "features", "model", "metrics")}
     (out_dir / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
 
     # Shapes other than the traced one, to prove that batch and samples really are dynamic.
@@ -56,7 +58,8 @@ def export_onnx(checkpoint: str | Path, out_dir: str | Path) -> Path:
     for shape in ((1, 1000), (3, 300_001)):
         audio = torch.randn(shape)
         with torch.no_grad():
-            expected = model(audio).numpy()
-        actual = session.run(["logits"], {"audio": audio.numpy()})[0]
-        np.testing.assert_allclose(actual, expected, atol=1e-3, rtol=1e-3)
+            expected = [tensor.numpy() for tensor in model(audio)]
+        actual = session.run(list(OUTPUT_NAMES), {"audio": audio.numpy()})
+        for got, want in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(got, want, atol=1e-3, rtol=1e-3)
     return path

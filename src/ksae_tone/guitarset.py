@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from .chords import label_to_id
+from .chords import parse_chord
 
 
 def read_chords(path: Path) -> list[tuple[float, float, str]]:
@@ -20,7 +20,7 @@ def read_chords(path: Path) -> list[tuple[float, float, str]]:
     for item in chords[0]:
         label = item["value"]
         try:
-            label_to_id(label)
+            parse_chord(label)
         except ValueError as error:
             raise ValueError(f"{path}: {error}") from error
         segments.append((item["time"], item["time"] + item["duration"], label))

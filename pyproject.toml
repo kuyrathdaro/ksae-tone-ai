@@ -20,7 +20,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+api = ["fastapi>=0.115", "python-multipart>=0.0.9", "uvicorn>=0.30"]
+dev = ["fastapi>=0.115", "httpx>=0.27", "pytest>=8", "python-multipart>=0.0.9", "ruff>=0.6", "uvicorn>=0.30"]
 
 [project.scripts]
 ksae-tone = "ksae_tone.cli:main"
@@ -30,6 +31,7 @@ packages = ["src/ksae_tone"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.ruff]
 line-length = 100

@@ -1,20 +1,23 @@
 # ksae-tone-ai
 
-Training pipeline for the Ksae Tone chord-detection model: data preparation, training on
-Kaggle, ONNX export, and versioned releases on Hugging Face.
+Training pipeline, decoder, and API for the Ksae Tone chord-detection model: data preparation,
+training on Kaggle, ONNX export, versioned releases on Hugging Face, and a FastAPI server.
 
-The model labels each ~93 ms audio frame with one of 25 classes: 12 major triads, 12 minor
-triads, or no chord (`N`).
+The model predicts structured chords every ~93 ms using three heads — **root** (13 classes: `N` +
+12 notes), **quality** (14 classes: `N`, `maj`, `min`, `7`, `maj7`, `min7`, `sus2`, `sus4`, `dim`,
+`dim7`, `hdim7`, `aug`, `6`, `min6`), and **bass** (13 classes for slash chords like `G/B`). One
+exported `model.onnx` powers both **Basic** (major/minor) and **Rich** (7ths, sus, dim, aug, slash)
+chord modes.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `notebooks/` | Kaggle notebooks: `01_prepare_data`, `02_train_export` |
-| `src/ksae_tone/` | The pipeline code that the notebooks and the command line use |
-| `tests/` | Unit tests and an end-to-end run on synthetic audio |
+| `src/ksae_tone/` | The pipeline, structured model, ONNX exporter, and Basic/Rich decoder |
+| `api/` | FastAPI server for analyzing MP3/WAV audio and MV video files |
+| `tests/` | Unit tests, API tests, and an end-to-end run on synthetic audio |
 | `data/` | Local datasets (not committed) |
-| `api/` | Empty, reserved for the backend |
 
 ## Data format
 
@@ -32,11 +35,13 @@ Each `.lab` line is `start end label`, in seconds, with
 ```
 0.00 2.10 N
 2.10 4.35 C
-4.35 6.60 A:min
+4.35 6.60 G/3
+6.60 8.85 A:min7
 ```
 
-Extended chords reduce to their triad (`A:min7` to `Am`). Chords that are neither major nor
-minor (sus, dim, aug) are left out of training and scoring. Shorthand such as `Am` is rejected.
+Extended chords reduce to their base quality (`A:min9` to `Am7`, `G:13` to `G7`). Slash degrees
+resolve to bass notes (`G/3` to `G/B`, `F#:min/b3` to `F#m/A`). Power chords (`G:5`) and bare
+intervals (`C:(1,5)`) are left out of training and scoring. Shorthand such as `Am` is rejected.
 
 ### GuitarSet
 
@@ -68,13 +73,22 @@ The notebooks install this package from the `main` branch; change `REF` to use a
 
 ```sh
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,api]"
 pytest
 ruff check .
 
 ksae-tone prepare data/audio data/labels data/features
 ksae-tone train data/features runs/first
 ksae-tone export runs/first/best.pt models/first
+ksae-tone predict song.mp3 models/first --mode both
+```
+
+### Run the HTTP API (`api/`)
+
+See [api/README.md](api/README.md) for endpoint details and Android integration.
+
+```sh
+KSAE_MODEL_DIR=models/first uvicorn api.app:app --host 0.0.0.0 --port 8000
 ```
 
 ## Model versions
@@ -88,7 +102,7 @@ ksae-tone push models/first YOUR-NAME/ksae-tone v0.1.0
 ksae-tone pull YOUR-NAME/ksae-tone v0.1.0 models/v0.1.0
 ```
 
-A release holds `model.onnx` and `config.json` (labels, feature settings, metrics).
+A release holds `model.onnx` and `config.json` (structured vocabulary, feature settings, metrics).
 
 ## Running the model
 
@@ -97,13 +111,17 @@ A release holds `model.onnx` and `config.json` (labels, feature settings, metric
 | | Name | Type | Shape |
 | --- | --- | --- | --- |
 | Input | `audio` | float32 | `(batch, samples)`, e.g. `(1, 220500)` for 10 seconds |
-| Output | `logits` | float32 | `(batch, frames, 25)` |
+| Output 1 | `root_logits` | float32 | `(batch, frames, 13)` |
+| Output 2 | `quality_logits` | float32 | `(batch, frames, 14)` |
+| Output 3 | `bass_logits` | float32 | `(batch, frames, 13)` |
 
 - Audio must be **mono at 22,050 Hz**. The model cannot detect a wrong sample rate; it would
   just return wrong chords. Resample 44.1 or 48 kHz audio with a proper (low-pass) resampler.
 - Any length works. Volume does not matter, because each clip is scaled by its own peak.
 - There are `(samples - 1) / 2048 + 1` frames (integer division). Frame `i` is centred on
   `i * 2048 / 22050` seconds.
-- The chord of a frame is the index of its largest logit, looked up in `labels` in `config.json`.
+- Class orders (`roots`, `qualities`, `basses`) are stored in `vocab` inside `config.json`.
+- Use `ksae_tone.decode` to smooth frame probabilities into `[start, end, basic, rich]` segments
+  with optional transpose/capo.
 - The model was trained on whole songs. The lowest notes need about a second of audio and the
   network looks about 3 seconds each way, so send whole songs or overlapping chunks.

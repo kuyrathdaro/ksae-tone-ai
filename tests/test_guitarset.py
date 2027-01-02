@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from ksae_tone.chords import label_to_id
+from ksae_tone.chords import parse_chord
 from ksae_tone.data import read_lab
 from ksae_tone.guitarset import convert
 
@@ -30,7 +30,7 @@ def test_convert_writes_lead_sheet_chords_named_after_the_audio(tmp_path):
     (lab,) = convert(tmp_path / "annotation", tmp_path / "labels")
     assert lab.name == "00_BN1-129-Eb_comp_mic.lab"
     assert read_lab(lab) == [
-        (start, start + length, label_to_id(label)) for start, length, label in LEAD_SHEET
+        (start, start + length, parse_chord(label)) for start, length, label in LEAD_SHEET
     ]
     (lab,) = convert(tmp_path / "annotation", tmp_path / "labels", audio="mix")
     assert lab.name == "00_BN1-129-Eb_comp_mix.lab"

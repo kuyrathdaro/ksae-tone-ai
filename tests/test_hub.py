@@ -22,7 +22,7 @@ def model_dir(tmp_path):
     (tmp_path / "model.onnx").write_bytes(b"")
     (tmp_path / "config.json").write_text(json.dumps(
         {
-            "labels": ["N"],
+            "vocab": {"roots": ["N", "C"], "qualities": ["N", "maj"], "basses": ["N", "C"]},
             "features": {"sample_rate": 22050, "hop_length": 2048},
             "metrics": {"val_frame_accuracy": 0.5},
         }
