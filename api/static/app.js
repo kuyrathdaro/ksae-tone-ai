@@ -1,16 +1,24 @@
-/* Ksae Tone Web Studio — Bilingual KH/EN Chord Player, Wish Queue, and Admin/Moderator Console */
+/* Ksae Tone Web Studio — Bilingual KH/EN Chord Player, Diagrams, Bar Grid, Verified Library & Admin/Mod Console */
 
 const NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const NOTE_INDEX = Object.fromEntries(NOTES.map((n, i) => [n, i]));
+const STRUCT_QUALITIES = [
+  "maj", "min", "7", "maj7", "min7", "sus2", "sus4", "dim", "dim7", "hdim7", "aug", "6", "min6",
+];
+const QUALITY_SUFFIX = {
+  maj: "", min: "m", "7": "7", maj7: "maj7", min7: "m7", sus2: "sus2", sus4: "sus4",
+  dim: "dim", dim7: "dim7", hdim7: "m7b5", aug: "aug", "6": "6", min6: "m6",
+};
 
 const I18N = {
   en: {
     brand_sub: "AI Chord Studio",
     nav_analyze: "Analyze",
+    nav_library: "Verified Songs",
     nav_wishes: "Song Requests",
     nav_admin: "Admin / Mod",
     hero_title: "Detect Basic & Rich Chords for Any Song or MV",
-    hero_sub: "Upload an MP3, WAV, or Khmer MV video. Switch Basic & Rich chords, apply Capo, and sync live.",
+    hero_sub: "Upload an MP3, WAV, or Khmer MV video. Switch Basic & Rich chords, view guitar & piano shapes, apply Capo, and loop bars.",
     quota_today: "Daily limit",
     upload_prompt: "Drop an MP3, WAV, or MV (.mp4) here",
     upload_hint: "Chords stay synced with MV intros and talking scenes (N = No Chord).",
@@ -19,16 +27,35 @@ const I18N = {
     btn_demo: "Try Demo Song",
     current_chord: "Current Chord",
     next_chord: "Next",
+    sheet_only_note: "Verified chord sheet loaded (no audio attached). Upload your own MP3/MV to play along, or click any chord below to inspect diagrams.",
+    diagrams_title: "Guitar & Piano Diagram",
+    inst_both: "Both",
+    inst_guitar: "Guitar",
+    inst_piano: "Piano",
+    legend_bass: "Bass note",
+    legend_tone: "Chord tones",
     chord_mode: "Chord Mode",
     mode_basic: "Basic (Maj/Min)",
     mode_rich: "Rich (7th / Slash)",
     capo_transpose: "Capo / Transpose",
     reset: "Reset",
     playback_speed: "Speed",
+    practice_loop: "Practice Loop (A–B)",
+    set_a: "Set A",
+    set_b: "Set B",
+    clear_loop: "Clear",
+    metronome_click: "Beat Metronome Click",
     skip_intro: "Skip MV Intro",
     download_json: "Download JSON",
-    unique_chords_title: "Chords in This Song",
+    unique_chords_title: "Chords in This Song (Click to view diagram)",
     timeline_title: "Chord Timeline (Click any chord to jump)",
+    view_bars: "Bar Grid",
+    view_segments: "Segments",
+    library_title: "Moderator-Verified Song Library",
+    library_sub: "Browse Khmer & international chord sheets reviewed by Ksae Tone moderators. Open any song for Capo and guitar/piano diagrams.",
+    btn_search: "Search",
+    open_sheet: "Open Chord Sheet",
+    library_empty: "No verified songs published yet. Moderators can verify analyzed songs in Admin / Mod.",
     wish_title: "Request a Khmer or International Song",
     wish_sub: "Submit a song wish for our moderators to review, verify chords, and publish.",
     wish_quota_label: "Daily wishes left",
@@ -63,8 +90,9 @@ const I18N = {
     status_completed: "Completed",
     status_rejected: "Rejected",
     analyzed_songs: "Analyzed Songs",
-    editor_title: "Chord Reviewer & .lab Exporter",
-    editor_pick: "Select an analyzed song on the left to review or fix chords and export Harte .lab annotations for Kaggle training.",
+    editor_title: "Structured Chord Reviewer & .lab Exporter",
+    btn_add_row: "+ Add Row",
+    editor_pick: "Select an analyzed song on the left to fix Root / Quality / Bass chords and export valid Harte .lab files for Kaggle training.",
     btn_save_verified: "Save & Mark Verified",
     btn_export_lab: "Download .lab",
     ota_title: "Android OTA Manifest (/latest.json)",
@@ -110,10 +138,11 @@ const I18N = {
   km: {
     brand_sub: "ស្ទូឌីយោស្វែងរកអាគ័រ AI",
     nav_analyze: "ស្វែងរកអាគ័រ",
+    nav_library: "បទបានពិនិត្យ",
     nav_wishes: "សំណើបទចម្រៀង",
     nav_admin: "គ្រប់គ្រង",
     hero_title: "ស្វែងរកអាគ័រសាមញ្ញ និងលម្អិត សម្រាប់បទចម្រៀង ឬ MV",
-    hero_sub: "បញ្ចូលឯកសារ MP3, WAV ឬវីដេអូ MV ខ្មែរ។ ប្តូរអាគ័រសាមញ្ញ ឬលម្អិត ដាក់ Capo និងលេងតាមភ្លាមៗ។",
+    hero_sub: "បញ្ចូល MP3, WAV ឬវីដេអូ MV ខ្មែរ។ មើលរូបអាគ័រហ្គីតា និងព្យាណូ ប្តូរ Capo និងលេងឡើងវិញតាមបារ។",
     quota_today: "កូតាប្រចាំថ្ងៃ",
     upload_prompt: "ទម្លាក់ឯកសារ MP3, WAV ឬ MV (.mp4) នៅទីនេះ",
     upload_hint: "អាគ័ររត់តាមវីដេអូ MV ដោយស្វ័យប្រវត្តិ (N = គ្មានអាគ័រ ពេលសន្ទនា ឬស្ងាត់)។",
@@ -122,16 +151,35 @@ const I18N = {
     btn_demo: "សាកល្បងបទគំរូ",
     current_chord: "អាគ័របច្ចុប្បន្ន",
     next_chord: "បន្ទាប់",
+    sheet_only_note: "បានផ្ទុកតារាងអាគ័រដែលបានពិនិត្យរួច (គ្មានសំឡេងភ្ជាប់)។ ចុចលើអាគ័រណាមួយដើម្បីមើលរូបហ្គីតា និងព្យាណូ។",
+    diagrams_title: "រូបអាគ័រហ្គីតា និងព្យាណូ",
+    inst_both: "ទាំងពីរ",
+    inst_guitar: "ហ្គីតា",
+    inst_piano: "ព្យាណូ",
+    legend_bass: "សំឡេង Bass",
+    legend_tone: "ណោតអាគ័រ",
     chord_mode: "ទម្រង់អាគ័រ",
     mode_basic: "សាមញ្ញ (Basic)",
     mode_rich: "លម្អិត (7th / Slash)",
     capo_transpose: "Capo / ប្តូរកុង",
     reset: "ដើមវិញ",
     playback_speed: "ល្បឿន",
+    practice_loop: "ហាត់លេងឡើងវិញ (A–B)",
+    set_a: "កំណត់ A",
+    set_b: "កំណត់ B",
+    clear_loop: "លុប",
+    metronome_click: "សំឡេងចង្វាក់ Metronome",
     skip_intro: "រំលង Intro MV",
     download_json: "ទាញយក JSON",
-    unique_chords_title: "អាគ័រទាំងអស់ក្នុងបទនេះ",
-    timeline_title: "តារាងអាគ័រតាមពេលវេលា (ចុចលើអាគ័រដើម្បីលោតទៅ)",
+    unique_chords_title: "អាគ័រទាំងអស់ក្នុងបទនេះ (ចុចដើម្បីមើលរូប)",
+    timeline_title: "តារាងអាគ័រតាមពេលវេលា (ចុចដើម្បីលោតទៅ)",
+    view_bars: "តារាងបារ",
+    view_segments: "តាមវិនាទី",
+    library_title: "បណ្ណាល័យបទចម្រៀងដែលបានពិនិត្យរួច",
+    library_sub: "ស្វែងរកតារាងអាគ័របទខ្មែរ និងអន្តរជាតិ ដែលបានពិនិត្យដោយ Moderator។ បើកមើល Capo និងរូបអាគ័រភ្លាមៗ។",
+    btn_search: "ស្វែងរក",
+    open_sheet: "បើកមើលអាគ័រ",
+    library_empty: "មិនទាន់មានបទបានពិនិត្យទេ។ Moderator អាចបញ្ជាក់បទនៅក្នុងផ្ទាំង គ្រប់គ្រង។",
     wish_title: "ស្នើសុំបទចម្រៀងខ្មែរ ឬបរទេស",
     wish_sub: "ផ្ញើឈ្មោះបទចម្រៀង ដើម្បីឱ្យអ្នកត្រួតពិនិត្យ (Moderator) ពិនិត្យ និងកែសម្រួលអាគ័រ។",
     wish_quota_label: "សំណើនៅសល់ថ្ងៃនេះ",
@@ -166,8 +214,9 @@ const I18N = {
     status_completed: "រួចរាល់",
     status_rejected: "បដិសេធ",
     analyzed_songs: "បទដែលបានវិភាគ",
-    editor_title: "កែសម្រួលអាគ័រ & ទាញយក .lab",
-    editor_pick: "ជ្រើសរើសបទនៅខាងឆ្វេង ដើម្បីពិនិត្យកែអាគ័រ និងទាញយកឯកសារ .lab សម្រាប់ហ្វឹកហាត់ Kaggle។",
+    editor_title: "កែសម្រួលអាគ័រ (Root / Quality / Bass) & ទាញ .lab",
+    btn_add_row: "+ បន្ថែមជួរ",
+    editor_pick: "ជ្រើសរើសបទនៅខាងឆ្វេង ដើម្បីកែ Root / Quality / Bass និងទាញឯកសារ .lab សម្រាប់ហ្វឹកហាត់ Kaggle។",
     btn_save_verified: "រក្សាទុក & បញ្ជាក់ត្រឹមត្រូវ",
     btn_export_lab: "ទាញយក .lab",
     ota_title: "ឯកសារ Android OTA (/latest.json)",
@@ -217,9 +266,19 @@ const state = {
   selectedFile: null,
   analysis: null,
   mode: "basic",
+  instrument: "both",
+  timelineView: "bars",
   capoShift: 0,
   mediaUrl: null,
   isVideo: false,
+  hasMedia: false,
+  previewChord: null,
+  lastDiagramChord: null,
+  loopA: null,
+  loopB: null,
+  metronome: false,
+  lastBeatIdx: -1,
+  audioCtx: null,
   health: null,
   user: null,
   editingAnalysis: null,
@@ -277,6 +336,12 @@ function formatTime(sec) {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
+function escapeHtml(text) {
+  return String(text || "").replace(/[&<>"']/g, (ch) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+  ));
+}
+
 async function apiFetch(url, options = {}) {
   const res = await fetch(url, { credentials: "same-origin", ...options });
   const contentType = res.headers.get("content-type") || "";
@@ -293,6 +358,31 @@ async function apiFetch(url, options = {}) {
   return data;
 }
 
+/* --- Metronome Click (Web Audio API) --- */
+function playBeatClick(isDownbeat) {
+  try {
+    if (!state.audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      state.audioCtx = new Ctx();
+    }
+    if (state.audioCtx.state === "suspended") state.audioCtx.resume();
+    const now = state.audioCtx.currentTime;
+    const osc = state.audioCtx.createOscillator();
+    const gain = state.audioCtx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(isDownbeat ? 1180 : 820, now);
+    gain.gain.setValueAtTime(isDownbeat ? 0.16 : 0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+    osc.connect(gain);
+    gain.connect(state.audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.05);
+  } catch {
+    // ignore audio context block
+  }
+}
+
 /* --- Navigation --- */
 function switchView(viewName) {
   document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
@@ -301,6 +391,7 @@ function switchView(viewName) {
   });
   const target = $(`view-${viewName}`);
   if (target) target.classList.add("active");
+  if (viewName === "library") loadVerifiedSongs();
   if (viewName === "wishes") loadPublicWishes();
   if (viewName === "admin") refreshAdminView();
 }
@@ -339,7 +430,7 @@ function renderHealthLine() {
   }
 }
 
-/* --- Audio / MV Upload & Demo --- */
+/* --- Media & Upload --- */
 function setSelectedFile(file) {
   state.selectedFile = file;
   $("upload-filename").textContent = `${file.name} (${(file.size / 1e6).toFixed(2)} MB)`;
@@ -354,10 +445,19 @@ function attachMediaSource(url, isVideo) {
   if (state.mediaUrl) URL.revokeObjectURL(state.mediaUrl);
   state.mediaUrl = url;
   state.isVideo = isVideo;
+  state.hasMedia = Boolean(url);
   const audioEl = $("audio-player");
   const videoEl = $("mv-player");
+  const noteEl = $("sheet-only-note");
   audioEl.pause();
   videoEl.pause();
+  if (!url) {
+    audioEl.classList.add("hidden");
+    videoEl.classList.add("hidden");
+    noteEl.classList.remove("hidden");
+    return;
+  }
+  noteEl.classList.add("hidden");
   if (isVideo) {
     audioEl.classList.add("hidden");
     videoEl.classList.remove("hidden");
@@ -366,6 +466,36 @@ function attachMediaSource(url, isVideo) {
     videoEl.classList.add("hidden");
     audioEl.classList.remove("hidden");
     audioEl.src = url;
+  }
+}
+
+function clearLoop() {
+  state.loopA = null;
+  state.loopB = null;
+  $("loop-readout").textContent = "Off";
+  $("waveform-loop").classList.add("hidden");
+}
+
+function renderLoopBand() {
+  const dur = (state.analysis && state.analysis.duration) || 0;
+  const band = $("waveform-loop");
+  if (state.loopA === null && state.loopB === null) {
+    $("loop-readout").textContent = "Off";
+    band.classList.add("hidden");
+    return;
+  }
+  if (state.loopA !== null && state.loopB === null) {
+    $("loop-readout").textContent = `A ${formatTime(state.loopA)} – …`;
+    band.classList.add("hidden");
+    return;
+  }
+  const a = Math.min(state.loopA, state.loopB);
+  const b = Math.max(state.loopA, state.loopB);
+  $("loop-readout").textContent = `${formatTime(a)} – ${formatTime(b)}`;
+  if (dur > 0) {
+    band.style.left = `${(a / dur) * 100}%`;
+    band.style.width = `${Math.max(1, ((b - a) / dur) * 100)}%`;
+    band.classList.remove("hidden");
   }
 }
 
@@ -380,6 +510,8 @@ async function runAnalysis() {
     const data = await apiFetch("/analyze", { method: "POST", body: fd });
     state.analysis = data;
     state.capoShift = 0;
+    state.previewChord = null;
+    clearLoop();
     const isVideo = /\.(mp4|mov|mkv|webm|m4v)$/i.test(state.selectedFile.name);
     attachMediaSource(URL.createObjectURL(state.selectedFile), isVideo);
     $("song-title-badge").textContent = state.selectedFile.name;
@@ -394,7 +526,6 @@ async function runAnalysis() {
 }
 
 function synthDemoWav() {
-  // 18-second Khmer pop-ballad demo: 2s intro + C -> G/B -> Am7 -> Em/G -> Fmaj7 -> C/E -> Dm7 -> G7
   const sr = 22050;
   const prog = [
     { start: 0, end: 2, notes: [], basic: "N", rich: "N", root: null, quality: null, bass: null },
@@ -424,7 +555,6 @@ function synthDemoWav() {
       pcm[i] = (v / seg.notes.length) * 0.35 * env;
     }
   }
-  // Encode 16-bit PCM WAV
   const buf = new ArrayBuffer(44 + totalSamples * 2);
   const view = new DataView(buf);
   const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
@@ -479,15 +609,69 @@ function loadDemoSong() {
   const { blob, analysis } = synthDemoWav();
   state.analysis = analysis;
   state.capoShift = 0;
+  state.previewChord = null;
+  clearLoop();
   attachMediaSource(URL.createObjectURL(blob), false);
   $("song-title-badge").textContent = "Khmer Ballad Demo (C – G/B – Am7 – Fmaj7)";
   renderAnalysis();
 }
 
-/* --- Render Chord Player --- */
+/* --- Diagrams & Player Rendering --- */
 function chordLabel(seg) {
   const raw = state.mode === "rich" ? seg.rich : seg.basic;
   return transposeChordSymbol(raw, state.capoShift);
+}
+
+function chordAtTime(tSec) {
+  const chords = (state.analysis && state.analysis.chords) || [];
+  for (let i = 0; i < chords.length; i++) {
+    if (tSec >= chords[i].start && tSec < chords[i].end) return chords[i];
+  }
+  return chords.length ? chords[chords.length - 1] : null;
+}
+
+function renderDiagrams(symbol) {
+  if (!window.KsaeDiagrams) return;
+  const display = symbol || "N";
+  if (state.lastDiagramChord === `${state.instrument}:${display}`) return;
+  state.lastDiagramChord = `${state.instrument}:${display}`;
+
+  const guitarSlot = $("guitar-diagram");
+  const pianoSlot = $("piano-diagram");
+  const showGuitar = state.instrument === "both" || state.instrument === "guitar";
+  const showPiano = state.instrument === "both" || state.instrument === "piano";
+  guitarSlot.classList.toggle("hidden", !showGuitar);
+  pianoSlot.classList.toggle("hidden", !showPiano);
+  if (showGuitar) guitarSlot.innerHTML = window.KsaeDiagrams.renderGuitarSVG(display);
+  if (showPiano) pianoSlot.innerHTML = window.KsaeDiagrams.renderPianoSVG(display);
+}
+
+function buildBars(data) {
+  const beats = data.beats || [];
+  if (beats.length >= 4) {
+    const byBar = new Map();
+    beats.forEach((b, idx) => {
+      if (!byBar.has(b.bar)) byBar.set(b.bar, []);
+      const seg = chordAtTime(b.time + 0.02);
+      byBar.get(b.bar).push({
+        beatIdx: idx,
+        time: b.time,
+        beat: b.beat,
+        chord: seg ? chordLabel(seg) : "N",
+      });
+    });
+    return Array.from(byBar.entries()).map(([bar, slots]) => ({ bar, slots }));
+  }
+  // Fallback when no beats were detected: synthesize 4-slot bars per chord segment.
+  return (data.chords || []).map((seg, idx) => ({
+    bar: idx + 1,
+    slots: [0, 1, 2, 3].map((k) => ({
+      beatIdx: idx * 4 + k,
+      time: seg.start + ((seg.end - seg.start) * k) / 4,
+      beat: k + 1,
+      chord: chordLabel(seg),
+    })),
+  }));
 }
 
 function renderAnalysis() {
@@ -495,6 +679,7 @@ function renderAnalysis() {
   if (!data) return;
   $("player-workspace").classList.remove("hidden");
   $("capo-readout").textContent = state.capoShift > 0 ? `+${state.capoShift}` : String(state.capoShift);
+  state.lastDiagramChord = null;
 
   const audio = data.audio || {};
   const pills = [];
@@ -504,7 +689,7 @@ function renderAnalysis() {
   $("song-meta-pills").innerHTML = pills.join("");
 
   const skipBtn = $("btn-skip-intro");
-  if (audio.music_start && audio.music_start >= 1.5) {
+  if (state.hasMedia && audio.music_start && audio.music_start >= 1.5) {
     skipBtn.classList.remove("hidden");
     skipBtn.dataset.jump = String(audio.music_start);
   } else {
@@ -520,11 +705,12 @@ function renderAnalysis() {
   document.querySelectorAll(".capo-chip").forEach((chip) => {
     chip.onclick = () => {
       state.capoShift = Number(chip.dataset.capo);
+      state.previewChord = null;
       renderAnalysis();
     };
   });
 
-  // Unique chords
+  // Unique chords palette (clickable for diagram preview)
   const seen = new Set();
   const uniques = [];
   for (const seg of data.chords || []) {
@@ -534,31 +720,85 @@ function renderAnalysis() {
       uniques.push(sym);
     }
   }
-  $("unique-chords-list").innerHTML = uniques.map((u) => `<span class="palette-item">${u}</span>`).join("") || `<span class="muted">N</span>`;
+  $("unique-chords-list").innerHTML = uniques
+    .map((u) => `<button type="button" class="palette-item${state.previewChord === u ? " selected" : ""}" data-sym="${escapeHtml(u)}">${escapeHtml(u)}</button>`)
+    .join("") || `<span class="muted">N</span>`;
+  document.querySelectorAll(".palette-item").forEach((item) => {
+    item.onclick = () => {
+      state.previewChord = item.dataset.sym;
+      document.querySelectorAll(".palette-item").forEach((el) => el.classList.toggle("selected", el === item));
+      renderDiagrams(state.previewChord);
+    };
+  });
 
   // Waveform bars
   const wf = data.waveform || [];
-  $("waveform-bars").innerHTML = wf.map((v) => `<span class="wf-bar" style="height:${Math.max(8, Math.round(v * 100))}%"></span>`).join("");
+  $("waveform-bars").innerHTML = wf.length
+    ? wf.map((v) => `<span class="wf-bar" style="height:${Math.max(8, Math.round(v * 100))}%"></span>`).join("")
+    : Array.from({ length: 60 }, () => `<span class="wf-bar" style="height:28%"></span>`).join("");
+  renderLoopBand();
 
-  // Timeline grid
+  // Timeline views (Bar Grid & Segments)
   const chords = data.chords || [];
-  $("timeline-count").textContent = `${chords.length} segments · ${formatTime(data.duration || 0)}`;
+  const bars = buildBars(data);
+  $("timeline-count").textContent = `${bars.length} bars · ${formatTime(data.duration || 0)}`;
+  $("bar-grid").classList.toggle("hidden", state.timelineView !== "bars");
+  $("chord-grid").classList.toggle("hidden", state.timelineView !== "segments");
+
+  $("bar-grid").innerHTML = bars.map((b) => {
+    let prev = null;
+    const cells = b.slots.map((s) => {
+      const same = prev === s.chord;
+      prev = s.chord;
+      return `<button type="button" class="beat-slot${same ? " repeat" : ""}" data-time="${s.time}" data-bidx="${s.beatIdx}" data-sym="${escapeHtml(s.chord)}">${same ? "·" : escapeHtml(s.chord)}</button>`;
+    }).join("");
+    return `<div class="bar-card" data-bar="${b.bar}">
+      <div class="bar-meta"><span>Bar ${b.bar}</span><span>${formatTime(b.slots[0].time)}</span></div>
+      <div class="bar-beats">${cells}</div>
+    </div>`;
+  }).join("");
+  document.querySelectorAll(".beat-slot").forEach((slot) => {
+    slot.onclick = () => {
+      state.previewChord = slot.dataset.sym;
+      renderDiagrams(slot.dataset.sym);
+      if (state.hasMedia) {
+        const media = activeMediaEl();
+        media.currentTime = Number(slot.dataset.time) + 0.01;
+        media.play().catch(() => {});
+        syncPlayhead();
+      } else {
+        $("chord-current").textContent = slot.dataset.sym;
+      }
+    };
+  });
+
   $("chord-grid").innerHTML = chords.map((seg, idx) => `
     <button type="button" class="chord-cell" data-idx="${idx}">
-      <span class="chord-sym">${chordLabel(seg)}</span>
+      <span class="chord-sym">${escapeHtml(chordLabel(seg))}</span>
       <span class="chord-time">${formatTime(seg.start)} – ${formatTime(seg.end)}</span>
     </button>
   `).join("");
   document.querySelectorAll(".chord-cell").forEach((cell) => {
     cell.onclick = () => {
       const idx = Number(cell.dataset.idx);
-      const media = activeMediaEl();
-      media.currentTime = chords[idx].start + 0.01;
-      media.play().catch(() => {});
-      syncPlayhead();
+      const sym = chordLabel(chords[idx]);
+      state.previewChord = sym;
+      renderDiagrams(sym);
+      if (state.hasMedia) {
+        const media = activeMediaEl();
+        media.currentTime = chords[idx].start + 0.01;
+        media.play().catch(() => {});
+        syncPlayhead();
+      } else {
+        $("chord-current").textContent = sym;
+        $("chord-next").textContent = idx + 1 < chords.length ? chordLabel(chords[idx + 1]) : "—";
+      }
     };
   });
 
+  if (!state.hasMedia && uniques.length) {
+    renderDiagrams(state.previewChord || uniques[0]);
+  }
   syncPlayhead();
   startSyncLoop();
 }
@@ -566,14 +806,26 @@ function renderAnalysis() {
 function syncPlayhead() {
   if (!state.analysis) return;
   const media = activeMediaEl();
-  const now = media.currentTime || 0;
+  const playing = state.hasMedia && !media.paused && !media.ended;
+  let now = state.hasMedia ? (media.currentTime || 0) : 0;
+
+  // Enforce A-B practice loop while playing
+  if (playing && state.loopA !== null && state.loopB !== null) {
+    const a = Math.min(state.loopA, state.loopB);
+    const b = Math.max(state.loopA, state.loopB);
+    if (b - a > 0.2 && (now >= b || now < a - 0.15)) {
+      media.currentTime = a;
+      now = a;
+    }
+  }
+
   const dur = state.analysis.duration || media.duration || 1;
   const pct = Math.max(0, Math.min(1, now / dur));
   $("waveform-playhead").style.left = `${pct * 100}%`;
-  const bars = $("waveform-bars").children;
-  const playedCount = Math.floor(pct * bars.length);
-  for (let i = 0; i < bars.length; i++) {
-    bars[i].classList.toggle("played", i <= playedCount);
+  const wfBars = $("waveform-bars").children;
+  const playedCount = Math.floor(pct * wfBars.length);
+  for (let i = 0; i < wfBars.length; i++) {
+    wfBars[i].classList.toggle("played", i <= playedCount);
   }
 
   const chords = state.analysis.chords || [];
@@ -586,10 +838,40 @@ function syncPlayhead() {
   }
   if (activeIdx === -1 && chords.length) activeIdx = now >= dur ? chords.length - 1 : 0;
 
-  $("chord-current").textContent = activeIdx >= 0 ? chordLabel(chords[activeIdx]) : "N";
-  $("chord-next").textContent = activeIdx >= 0 && activeIdx + 1 < chords.length ? chordLabel(chords[activeIdx + 1]) : "—";
+  const currentSym = activeIdx >= 0 ? chordLabel(chords[activeIdx]) : "N";
+  if (playing) state.previewChord = null;
+  if (state.hasMedia || !state.previewChord) {
+    $("chord-current").textContent = currentSym;
+    $("chord-next").textContent = activeIdx >= 0 && activeIdx + 1 < chords.length ? chordLabel(chords[activeIdx + 1]) : "—";
+    renderDiagrams(state.previewChord || currentSym);
+  }
+
   document.querySelectorAll(".chord-cell").forEach((cell, idx) => {
     cell.classList.toggle("active", idx === activeIdx);
+  });
+
+  // Beat highlight + optional metronome click
+  const beats = state.analysis.beats || [];
+  let activeBeat = -1;
+  let activeBar = -1;
+  for (let i = 0; i < beats.length; i++) {
+    if (now >= beats[i].time - 0.03) {
+      activeBeat = i;
+      activeBar = beats[i].bar;
+    } else {
+      break;
+    }
+  }
+  if (playing && state.metronome && activeBeat >= 0 && activeBeat !== state.lastBeatIdx) {
+    playBeatClick(beats[activeBeat].beat === 1);
+  }
+  state.lastBeatIdx = activeBeat;
+
+  document.querySelectorAll(".bar-card").forEach((card) => {
+    card.classList.toggle("active", Number(card.dataset.bar) === activeBar);
+  });
+  document.querySelectorAll(".beat-slot").forEach((slot) => {
+    slot.classList.toggle("active", Number(slot.dataset.bidx) === activeBeat);
   });
 }
 
@@ -600,6 +882,56 @@ function startSyncLoop() {
     state.rafId = requestAnimationFrame(tick);
   };
   state.rafId = requestAnimationFrame(tick);
+}
+
+/* --- Public Verified Song Library --- */
+async function loadVerifiedSongs() {
+  const q = ($("library-search") && $("library-search").value.trim()) || "";
+  const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+  try {
+    const { songs } = await apiFetch(`/api/songs/public${qs}`);
+    const grid = $("verified-songs-grid");
+    if (!songs.length) {
+      grid.innerHTML = `<div class="card"><p class="muted">${t("library_empty")}</p></div>`;
+      return;
+    }
+    grid.innerHTML = songs.map((s) => {
+      const richPreview = ((s.unique_chords && s.unique_chords.rich) || []).slice(0, 6);
+      return `<div class="library-card">
+        <div class="row-between">
+          <strong>${escapeHtml(s.title)}</strong>
+          <span class="pill pill-ok">Verified</span>
+        </div>
+        <div class="muted">${formatTime(s.duration || 0)} · ${s.key_label ? `Key ${escapeHtml(s.key_label)}` : "—"} · ${s.bpm ? `${s.bpm} BPM` : "—"}</div>
+        <div class="chord-palette">${richPreview.map((c) => `<span class="pill">${escapeHtml(c)}</span>`).join("")}</div>
+        <div class="row-between">
+          <span class="muted">${s.reviewed_by ? `Mod: ${escapeHtml(s.reviewed_by)}` : ""}</span>
+          <button type="button" class="btn btn-sm btn-primary" data-open-song="${s.id}">${t("open_sheet")}</button>
+        </div>
+      </div>`;
+    }).join("");
+    grid.querySelectorAll("[data-open-song]").forEach((btn) => {
+      btn.onclick = () => openVerifiedSong(Number(btn.dataset.openSong));
+    });
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function openVerifiedSong(analysisId) {
+  try {
+    const item = await apiFetch(`/api/analyses/${analysisId}`);
+    state.analysis = item.result;
+    state.capoShift = 0;
+    state.previewChord = null;
+    clearLoop();
+    attachMediaSource(null, false);
+    $("song-title-badge").textContent = `${item.title} (Verified)`;
+    switchView("analyze");
+    renderAnalysis();
+  } catch (err) {
+    showToast(err.message, true);
+  }
 }
 
 /* --- Public Wish Queue --- */
@@ -760,22 +1092,62 @@ async function loadModAnalyses() {
   }
 }
 
+function previewStructuredChord(root, quality, bass) {
+  if (!root || root === "N") return "N";
+  const sym = `${root}${QUALITY_SUFFIX[quality] ?? ""}`;
+  return bass && bass !== "N" && bass !== root ? `${sym}/${bass}` : sym;
+}
+
+function buildEditorRowHtml(seg) {
+  const rootVal = seg.root || "N";
+  const qualVal = seg.quality || "maj";
+  const bassVal = seg.bass && seg.bass !== seg.root ? seg.bass : "";
+  const rootOpts = ["N", ...NOTES].map((n) => `<option value="${n}"${n === rootVal ? " selected" : ""}>${n}</option>`).join("");
+  const qualOpts = STRUCT_QUALITIES.map((q) => `<option value="${q}"${q === qualVal ? " selected" : ""}>${q}</option>`).join("");
+  const bassOpts = `<option value="">= Root</option>` + NOTES.map((n) => `<option value="${n}"${n === bassVal ? " selected" : ""}>/${n}</option>`).join("");
+  const prev = previewStructuredChord(rootVal, qualVal, bassVal || rootVal);
+  return `<div class="editor-struct-row">
+    <input type="number" step="0.1" min="0" class="ed-start" value="${Number(seg.start || 0).toFixed(2)}" aria-label="Start seconds">
+    <input type="number" step="0.1" min="0" class="ed-end" value="${Number(seg.end || 0).toFixed(2)}" aria-label="End seconds">
+    <select class="ed-root" aria-label="Root">${rootOpts}</select>
+    <select class="ed-qual" aria-label="Quality"${rootVal === "N" ? " disabled" : ""}>${qualOpts}</select>
+    <select class="ed-bass" aria-label="Bass"${rootVal === "N" ? " disabled" : ""}>${bassOpts}</select>
+    <span class="editor-preview">${escapeHtml(prev)}</span>
+    <button type="button" class="btn btn-sm btn-danger ed-del" title="Remove">×</button>
+  </div>`;
+}
+
+function wireEditorRows() {
+  $("editor-rows").querySelectorAll(".editor-struct-row").forEach((row) => {
+    const rSel = row.querySelector(".ed-root");
+    const qSel = row.querySelector(".ed-qual");
+    const bSel = row.querySelector(".ed-bass");
+    const prev = row.querySelector(".editor-preview");
+    const update = () => {
+      const isN = rSel.value === "N";
+      qSel.disabled = isN;
+      bSel.disabled = isN;
+      prev.textContent = previewStructuredChord(rSel.value, qSel.value, bSel.value || rSel.value);
+    };
+    rSel.onchange = update;
+    qSel.onchange = update;
+    bSel.onchange = update;
+    row.querySelector(".ed-del").onclick = () => row.remove();
+  });
+}
+
 async function openChordEditor(analysisId) {
   try {
     const item = await apiFetch(`/api/analyses/${analysisId}`);
     state.editingAnalysis = item;
     $("editor-placeholder").classList.add("hidden");
     $("editor-body").classList.remove("hidden");
+    $("btn-add-chord-row").classList.remove("hidden");
     $("editor-title").value = item.title;
     $("btn-export-lab").href = `/api/mod/analyses/${analysisId}/export.lab`;
     const chords = (item.result && item.result.chords) || [];
-    $("editor-rows").innerHTML = chords.map((seg, i) => `
-      <div class="editor-row" data-idx="${i}">
-        <span class="mono muted">${formatTime(seg.start)}–${formatTime(seg.end)}</span>
-        <input type="text" class="ed-basic" value="${escapeHtml(seg.basic)}" aria-label="Basic chord">
-        <input type="text" class="ed-rich" value="${escapeHtml(seg.rich)}" aria-label="Rich chord">
-      </div>
-    `).join("");
+    $("editor-rows").innerHTML = chords.map((seg) => buildEditorRowHtml(seg)).join("");
+    wireEditorRows();
   } catch (err) {
     showToast(err.message, true);
   }
@@ -890,12 +1262,6 @@ async function loadAdminStaff() {
   }
 }
 
-function escapeHtml(text) {
-  return String(text || "").replace(/[&<>"']/g, (ch) => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
-  ));
-}
-
 /* --- Event Wiring --- */
 function init() {
   document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -925,13 +1291,30 @@ function init() {
   document.querySelectorAll("[data-mode]").forEach((btn) => {
     btn.onclick = () => {
       state.mode = btn.dataset.mode;
+      state.previewChord = null;
       document.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("active", b === btn));
       renderAnalysis();
     };
   });
-  $("capo-minus").onclick = () => { state.capoShift = Math.max(-6, state.capoShift - 1); renderAnalysis(); };
-  $("capo-plus").onclick = () => { state.capoShift = Math.min(6, state.capoShift + 1); renderAnalysis(); };
-  $("capo-reset").onclick = () => { state.capoShift = 0; renderAnalysis(); };
+  document.querySelectorAll("[data-inst]").forEach((btn) => {
+    btn.onclick = () => {
+      state.instrument = btn.dataset.inst;
+      state.lastDiagramChord = null;
+      document.querySelectorAll("[data-inst]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderDiagrams(state.previewChord || $("chord-current").textContent);
+    };
+  });
+  document.querySelectorAll("[data-tview]").forEach((btn) => {
+    btn.onclick = () => {
+      state.timelineView = btn.dataset.tview;
+      document.querySelectorAll("[data-tview]").forEach((b) => b.classList.toggle("active", b === btn));
+      $("bar-grid").classList.toggle("hidden", state.timelineView !== "bars");
+      $("chord-grid").classList.toggle("hidden", state.timelineView !== "segments");
+    };
+  });
+  $("capo-minus").onclick = () => { state.capoShift = Math.max(-6, state.capoShift - 1); state.previewChord = null; renderAnalysis(); };
+  $("capo-plus").onclick = () => { state.capoShift = Math.min(6, state.capoShift + 1); state.previewChord = null; renderAnalysis(); };
+  $("capo-reset").onclick = () => { state.capoShift = 0; state.previewChord = null; renderAnalysis(); };
   document.querySelectorAll("[data-speed]").forEach((btn) => {
     btn.onclick = () => {
       const rate = Number(btn.dataset.speed);
@@ -940,7 +1323,27 @@ function init() {
       document.querySelectorAll("[data-speed]").forEach((b) => b.classList.toggle("active", b === btn));
     };
   });
+
+  // A-B Practice Loop & Metronome
+  $("btn-loop-a").onclick = () => {
+    if (!state.hasMedia) return;
+    state.loopA = activeMediaEl().currentTime || 0;
+    renderLoopBand();
+  };
+  $("btn-loop-b").onclick = () => {
+    if (!state.hasMedia) return;
+    state.loopB = activeMediaEl().currentTime || 0;
+    if (state.loopA === null) state.loopA = 0;
+    renderLoopBand();
+  };
+  $("btn-loop-clear").onclick = clearLoop;
+  $("toggle-metronome").onchange = (e) => {
+    state.metronome = e.target.checked;
+    state.lastBeatIdx = -1;
+  };
+
   $("btn-skip-intro").onclick = () => {
+    if (!state.hasMedia) return;
     const jump = Number($("btn-skip-intro").dataset.jump || 0);
     const media = activeMediaEl();
     media.currentTime = jump;
@@ -955,12 +1358,16 @@ function init() {
     a.click();
   };
   $("waveform-wrap").onclick = (e) => {
-    if (!state.analysis) return;
+    if (!state.analysis || !state.hasMedia) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     activeMediaEl().currentTime = frac * (state.analysis.duration || 0);
     syncPlayhead();
   };
+
+  // Verified Song Library search
+  $("btn-library-search").onclick = loadVerifiedSongs;
+  $("library-search").onkeydown = (e) => { if (e.key === "Enter") loadVerifiedSongs(); };
 
   // Song Wishes
   $("wish-form").onsubmit = async (e) => {
@@ -1028,15 +1435,35 @@ function init() {
   $("mod-wish-filter").onchange = loadModWishes;
   $("btn-refresh-analyses").onclick = loadModAnalyses;
 
+  $("btn-add-chord-row").onclick = () => {
+    const rows = $("editor-rows").querySelectorAll(".editor-struct-row");
+    const lastEnd = rows.length ? Number(rows[rows.length - 1].querySelector(".ed-end").value) : 0;
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = buildEditorRowHtml({ start: lastEnd, end: lastEnd + 2, root: "C", quality: "maj", bass: "C" });
+    $("editor-rows").appendChild(wrapper.firstElementChild);
+    wireEditorRows();
+  };
+
   $("btn-save-verified").onclick = async () => {
     if (!state.editingAnalysis) return;
-    const orig = state.editingAnalysis.result.chords || [];
-    const updated = orig.map((seg, i) => {
-      const row = $("editor-rows").querySelector(`[data-idx="${i}"]`);
+    const rows = Array.from($("editor-rows").querySelectorAll(".editor-struct-row"));
+    const updated = rows.map((row) => {
+      const start = Number(row.querySelector(".ed-start").value || 0);
+      const end = Number(row.querySelector(".ed-end").value || 0);
+      const root = row.querySelector(".ed-root").value;
+      const quality = row.querySelector(".ed-qual").value;
+      const bass = row.querySelector(".ed-bass").value;
+      if (root === "N") {
+        return { start, end, basic: "N", rich: "N", root: null, quality: null, bass: null };
+      }
       return {
-        ...seg,
-        basic: row ? row.querySelector(".ed-basic").value.trim() || "N" : seg.basic,
-        rich: row ? row.querySelector(".ed-rich").value.trim() || "N" : seg.rich,
+        start,
+        end,
+        root,
+        quality,
+        bass: bass || root,
+        basic: root + (["min", "min7", "dim", "dim7", "hdim7", "min6"].includes(quality) ? "m" : ""),
+        rich: previewStructuredChord(root, quality, bass || root),
       };
     });
     try {

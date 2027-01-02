@@ -279,3 +279,60 @@ def test_startup_pulls_model_from_hf_env(exported_model_dir, tmp_path, monkeypat
         ota = client.get("/latest.json").json()
         assert ota["version"] == "v0.3.0"
         assert ota["model_url"].endswith("/v0.3.0/model.onnx")
+
+
+def test_verified_song_library_structured_edit_and_pwa_manifest(exported_model_dir, tmp_path):
+    app = create_app(model_dir=exported_model_dir, db_path=tmp_path / "lib.db")
+    with TestClient(app) as client:
+        # PWA manifest & diagram script are served cleanly.
+        manifest = client.get("/manifest.webmanifest")
+        assert manifest.status_code == 200
+        assert manifest.json()["short_name"] == "Ksae Tone"
+        assert client.get("/static/diagrams.js").status_code == 200
+        assert client.get("/static/icon.svg").status_code == 200
+
+        # Public library starts empty.
+        assert client.get("/api/songs/public").json() == {"songs": []}
+
+        setup = client.post(
+            "/api/auth/setup", json={"username": "admin", "password": "secret-password"}
+        )
+        hdr = {"Authorization": f"Bearer {setup.json()['token']}"}
+
+        # Analyze a song -> still "auto", not yet in public verified library.
+        r = client.post(
+            "/analyze?title=Khmer+Ballad",
+            headers=hdr,
+            files={"file": ("ballad.wav", _wav_bytes(), "audio/wav")},
+        )
+        assert r.status_code == 200
+        aid = r.json()["analysis_id"]
+        assert client.get("/api/songs/public").json()["songs"] == []
+
+        # Moderator/Admin submits structured (root, quality, bass) edit -> basic/rich normalized.
+        patched = client.patch(
+            f"/api/mod/analyses/{aid}",
+            headers=hdr,
+            json={
+                "title": "Khmer Ballad Verified",
+                "status": "verified",
+                "chords": [
+                    {"start": 0.0, "end": 0.75, "root": "C", "quality": "maj", "bass": "C"},
+                    {"start": 0.75, "end": 1.5, "root": "A", "quality": "min7", "bass": "G"},
+                ],
+            },
+        )
+        assert patched.status_code == 200
+        chords = patched.json()["analysis"]["result"]["chords"]
+        assert (chords[1]["basic"], chords[1]["rich"]) == ("Am", "Am7/G")
+
+        # Song now appears in /api/songs/public and matches search queries.
+        found = client.get("/api/songs/public?q=ballad").json()["songs"]
+        assert len(found) == 1
+        assert found[0]["title"] == "Khmer Ballad Verified"
+        assert "Am7/G" in found[0]["unique_chords"]["rich"]
+        assert client.get("/api/songs/public?q=nonexistent").json()["songs"] == []
+
+        # Exported .lab reflects exact Harte slash degree for Am7/G -> A:min7/b7.
+        lab = client.get(f"/api/mod/analyses/{aid}/export.lab", headers=hdr)
+        assert "0.750 1.500 A:min7/b7" in lab.text

@@ -6,12 +6,15 @@ FastAPI backend serving:
    JSON response (`schema_version`, `engine`, `audio` with `bpm`, `key`, `music_start`/`music_end`,
    `tuning_cents`, `capo_suggestions`, `unique_chords`, `beats`, `waveform`, and structured
    `chords[]` with `basic`, `rich`, `root`, `quality`, `bass`, `confidence`, `bar`).
-2. **Bilingual Web Player (`GET /`)** — Khmer (`ខ្មែរ`) and English (`EN`) UI for uploading MP3/WAV
-   or MV (`.mp4`) files, switching **Basic ↔ Rich**, Capo/Transpose, speed, Skip MV Intro, and
-   submitting song requests with visible daily limits.
+2. **Bilingual Web Studio & PWA (`GET /`, `GET /manifest.webmanifest`)** — Khmer (`ខ្មែរ`) and
+   English (`EN`) UI for uploading MP3/WAV or MV (`.mp4`) files, live SVG **guitar fretboard** &
+   **piano key** diagrams, **Bar Grid** & **Segments** views, **A–B practice loop**, beat
+   **metronome**, **Basic ↔ Rich** toggle, Capo/Transpose, **Verified Song Library**, and
+   rate-limited song requests. Can be added to Android home screens as a PWA.
 3. **Admin & Moderator Console (`/`, Admin / Mod tab)** — Role-based controls backed by SQLite:
-   - **Moderator:** Reviews/approves/rejects user song requests, edits & verifies song chords, and
-     exports Harte `.lab` files for future Kaggle training.
+   - **Moderator:** Reviews/approves/rejects user song requests, edits & verifies song chords using
+     structured `Root / Quality / Bass` dropdowns, and exports Harte `.lab` files for Kaggle
+     training.
    - **Admin:** Controls daily user request limits, active model / engine (`api` vs `on_device`),
      Android OTA `/latest.json` manifest (update Android models without Play Store), and staff
      accounts.
@@ -70,7 +73,7 @@ environment variables.
 ## Key Endpoints
 
 ### Public & Android
-- `GET /` — Bilingual `KH` / `EN` Web Player, Song Request Queue, and Admin/Mod Console.
+- `GET /` & `GET /manifest.webmanifest` — Bilingual `KH` / `EN` Web Studio (PWA-ready).
 - `GET /health` — Server health, active model version, `default_engine`, and `needs_setup`.
 - `GET /config` — Model vocabulary, audio settings, metrics, and public limits.
 - `GET /latest.json` — Android OTA manifest (`version`, `default_engine`, `model_url`, `config_url`,
@@ -78,6 +81,7 @@ environment variables.
 - `GET /api/quota` — Remaining daily analyze & song-request quota for the caller.
 - `POST /analyze` — Upload audio or MV (`multipart/form-data`, field `file`). Optional query params:
   `title`, `transpose` (`-12..12`), `smooth_frames`, `min_duration`, `bass_threshold`, `save`.
+- `GET /api/songs/public` — Browse/search (`?q=`) Moderator-verified chord sheets.
 - `POST /api/wishes` & `GET /api/wishes/public` — Submit (rate-limited) and view song requests.
 
 ### Moderator & Admin (cookie session or `Authorization: Bearer <token>`)
