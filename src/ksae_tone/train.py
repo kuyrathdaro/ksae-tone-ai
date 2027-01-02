@@ -76,15 +76,27 @@ def train(
     workers: int = 2,
     seed: int = 0,
     device: str | None = None,
+    from_checkpoint: str | Path | None = None,
+    tuning_jitter_bins: float = 0.6,
+    feature_noise: float = 0.05,
+    silence_prob: float = 0.03,
 ) -> Path:
-    """Train and return the path of the checkpoint with the best validation rich accuracy."""
+    """Train (or fine-tune from a checkpoint) and return the best validation checkpoint path."""
     torch.manual_seed(seed)
     device = device or pick_device()
     manifest = load_manifest(data_dir)
     feature_config = manifest["features"]
     bins_per_octave = feature_config["bins_per_octave"]
     train_loader = DataLoader(
-        ChordDataset(data_dir, manifest["train"], bins_per_octave, window=window),
+        ChordDataset(
+            data_dir,
+            manifest["train"],
+            bins_per_octave,
+            window=window,
+            tuning_jitter_bins=tuning_jitter_bins,
+            feature_noise=feature_noise,
+            silence_prob=silence_prob,
+        ),
         batch_size=batch_size,
         shuffle=True,
         num_workers=workers,
@@ -92,7 +104,17 @@ def train(
     )
     val_loader = DataLoader(ChordDataset(data_dir, manifest["val"], bins_per_octave))
 
-    model = ChordNet(feature_config["n_bins"]).to(device)
+    if from_checkpoint is not None:
+        saved = torch.load(from_checkpoint, map_location="cpu", weights_only=True)
+        if saved.get("features") != feature_config:
+            raise ValueError(
+                "Checkpoint feature settings do not match data_dir manifest features"
+            )
+        model = ChordNet(**saved["model"]).to(device)
+        model.load_state_dict(saved["state_dict"])
+    else:
+        model = ChordNet(feature_config["n_bins"]).to(device)
+
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs)
     checkpoint = Path(out_dir) / "best.pt"

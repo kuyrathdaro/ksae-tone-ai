@@ -106,3 +106,87 @@ def test_prepare_train_export_and_predict(tmp_path):
     for got, want_e2e, want_feat in zip(onnx_out, end_to_end, via_features, strict=True):
         np.testing.assert_allclose(got, want_e2e, atol=1e-3, rtol=1e-3)
         np.testing.assert_allclose(got, want_feat, atol=1e-3, rtol=1e-3)
+
+    # Fine-tuning from an existing checkpoint should run cleanly and produce a new checkpoint.
+    finetuned = train(
+        tmp_path / "features",
+        tmp_path / "finetuned",
+        epochs=2,
+        batch_size=8,
+        window=64,
+        workers=0,
+        device="cpu",
+        from_checkpoint=checkpoint,
+    )
+    assert finetuned.is_file()
+
+
+def test_grouped_split_prevents_guitarset_progression_leakage():
+    from ksae_tone.data import song_group, split_songs
+
+    songs = [
+        "guitarset/00_BN1-129-Eb_comp_mic",
+        "guitarset/01_BN1-129-Eb_comp_mic",
+        "guitarset/02_BN1-129-Eb_comp_mic",
+        "guitarset/00_Funk1-97-C_comp_mic",
+        "guitarset/01_Funk1-97-C_comp_mic",
+        "guitarset/00_Rock1-130-A_comp_mic",
+        "guitarset/01_Rock1-130-A_comp_mic",
+    ]
+    train_s, val_s = split_songs(songs, val_fraction=0.34, seed=0, group_by="auto")
+    train_groups = {song_group(s, "auto") for s in train_s}
+    val_groups = {song_group(s, "auto") for s in val_s}
+    assert train_groups.isdisjoint(val_groups)
+    assert len(train_s) > 0 and len(val_s) > 0
+
+
+def test_prepare_many_with_vocals_non_music_and_tuning_jitter(tmp_path):
+    from ksae_tone.chords import NO_CHORD
+    from ksae_tone.data import prepare_many, tuning_jitter
+
+    for ds in ("aam", "guitarset"):
+        (tmp_path / f"{ds}/audio").mkdir(parents=True)
+        (tmp_path / f"{ds}/labels").mkdir(parents=True)
+        for i in range(2):
+            name = f"0{i}_BN{i + 1}-120-C_comp_mic" if ds == "guitarset" else f"000{i + 1}_mix"
+            soundfile.write(tmp_path / f"{ds}/audio/{name}.wav", synth("C", 2), CONFIG.sample_rate)
+            (tmp_path / f"{ds}/labels/{name}.lab").write_text("0.0 2.0 C:maj\n")
+
+    # Non-music speech/noise clips -> labeled all N.
+    (tmp_path / "non_music").mkdir()
+    rng = np.random.default_rng(1)
+    for i in range(2):
+        noise = (rng.normal(0, 0.05, CONFIG.sample_rate * 2)).astype(np.float32)
+        soundfile.write(tmp_path / f"non_music/talk_{i}.wav", noise, CONFIG.sample_rate)
+
+    # Open vocal clip -> mixed strictly onto training songs (never val).
+    (tmp_path / "vocals").mkdir()
+    t = np.arange(CONFIG.sample_rate * 2) / CONFIG.sample_rate
+    vocal = (0.3 * np.sin(2 * np.pi * 523.25 * t)).astype(np.float32)
+    soundfile.write(tmp_path / "vocals/singer.wav", vocal, CONFIG.sample_rate)
+
+    manifest = prepare_many(
+        [
+            ("aam", tmp_path / "aam/audio", tmp_path / "aam/labels"),
+            ("guitarset", tmp_path / "guitarset/audio", tmp_path / "guitarset/labels"),
+        ],
+        tmp_path / "features",
+        val_fraction=0.25,
+        non_music_dir=tmp_path / "non_music",
+        vocals_dir=tmp_path / "vocals",
+        vocal_copies=1,
+    )
+    assert manifest["sources"] == {"aam": 2, "guitarset": 2, "non_music": 2}
+    assert any(s.endswith("__vocal1") for s in manifest["train"])
+    assert not any(s.endswith("__vocal1") for s in manifest["val"])
+
+    # Non-music .npz must have all NO_CHORD (0, 0, 0) labels.
+    nm_item = next(s for s in manifest["train"] + manifest["val"] if s.startswith("non_music/"))
+    with np.load(tmp_path / "features" / f"{nm_item}.npz") as data:
+        assert (data["labels"] == NO_CHORD).all()
+
+    # Tuning jitter shifts spectral peak smoothly without changing shape.
+    feats = extract(synth("C", 2), CONFIG)
+    jittered = tuning_jitter(feats, 0.5)
+    assert jittered.shape == feats.shape
+    assert not np.allclose(jittered, feats)

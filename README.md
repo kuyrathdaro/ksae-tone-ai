@@ -43,27 +43,48 @@ Extended chords reduce to their base quality (`A:min9` to `Am7`, `G:13` to `G7`)
 resolve to bass notes (`G/3` to `G/B`, `F#:min/b3` to `F#m/A`). Power chords (`G:5`) and bare
 intervals (`C:(1,5)`) are left out of training and scoring. Shorthand such as `Am` is rejected.
 
+### AAM (Artificial Audio Multitracks)
+
+[AAM](https://zenodo.org/records/5794629) (CC BY 4.0, credit required) provides 3,000 full-band
+tracks (drums, bass, piano, guitars) with `.arff` chord annotations. Convert them to `.lab` files
+named after the full audio mixes (`0001_mix.mp3`):
+
+```sh
+ksae-tone aam aam-annotations/ labels_aam/
+```
+
 ### GuitarSet
 
 [GuitarSet](https://zenodo.org/records/3371780) (CC BY 4.0, credit required) has its own `.jams`
 annotations. Convert them to `.lab` files named after the microphone recordings:
 
 ```sh
-ksae-tone guitarset annotation/ labels/
-ksae-tone prepare audio_mono-mic/ labels/ data/features
+ksae-tone guitarset annotation/ labels_guitarset/
 ```
 
 This uses the lead-sheet chords of the 180 comping excerpts (about 90 minutes). The 180 solo
 excerpts are skipped, because they are melodies that do not play the chords. `prepare` reports
-them as files without a partner. Notebook 1 has an optional cell that does the same conversion.
+them as files without a partner. With the default `--group-by auto`, GuitarSet excerpts are grouped
+by progression so takes of the same progression stay in either training or validation.
 
-`prepare` splits by file at random, so the same player and progression can be in both training
-and validation. Validation accuracy on GuitarSet is therefore too optimistic.
+### Combining datasets, vocals, and MV non-music (`N`)
+
+Combine multiple datasets in one `prepare` run and optionally mix open-license solo vocals onto
+training songs (for vocal-heavy ballads) and include speech/ambient/silence clips labeled `N` (for
+MV talking intros):
+
+```sh
+ksae-tone prepare data/features \
+  --dataset aam=data/aam_audio:data/labels_aam \
+  --dataset guitarset=data/guitarset_audio:data/labels_guitarset \
+  --vocals-dir data/open_vocals \
+  --non-music-dir data/mv_speech_silence
+```
 
 ## Train on Kaggle
 
-1. Upload your audio and labels as a Kaggle dataset.
-2. Import `notebooks/01_prepare_data.ipynb`, attach the dataset, set the paths, and save a version.
+1. Upload your audio and labels as Kaggle datasets (e.g. AAM and/or GuitarSet).
+2. Import `notebooks/01_prepare_data.ipynb`, attach the datasets, set the paths, and save a version.
 3. Import `notebooks/02_train_export.ipynb`, attach the output of step 2, and run it on a GPU.
 4. To publish, add a Kaggle secret `HF_TOKEN` and set `HF_REPO_ID` and `VERSION` in the notebook.
 
@@ -79,6 +100,7 @@ ruff check .
 
 ksae-tone prepare data/audio data/labels data/features
 ksae-tone train data/features runs/first
+ksae-tone train data/khmer_features runs/khmer --from-checkpoint runs/first/best.pt --learning-rate 3e-4
 ksae-tone export runs/first/best.pt models/first
 ksae-tone predict song.mp3 models/first --mode both
 ```
