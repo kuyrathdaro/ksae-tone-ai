@@ -103,7 +103,12 @@ ksae-tone train data/features runs/first
 ksae-tone train data/khmer_features runs/khmer --from-checkpoint runs/first/best.pt --learning-rate 3e-4
 ksae-tone export runs/first/best.pt models/first
 ksae-tone predict song.mp3 models/first --mode both
+ksae-tone eval data/test_audio data/test_labels models/first
 ```
+
+`predict` and `eval` enable **Viterbi HMM stability** (`--hmm-penalty 2.0`) and **beat-synced
+decoding** by default (disable with `--hmm-penalty 0 --no-beat-sync`). If you install optional
+`demucs`, pass `--separate` to strip vocals and drums before chord inference on dense studio mixes.
 
 ### Run the HTTP API (`api/`)
 

@@ -564,3 +564,56 @@ def test_security_api_key_and_setup_guards(exported_model_dir, tmp_path):
             ).status_code
             == 200
         )
+
+
+def test_phase3_decoder_settings_and_separation_guard(exported_model_dir, tmp_path, monkeypatch):
+    from ksae_tone import separate
+
+    # By default separation is disabled -> ?separate=true is rejected with 400.
+    app = create_app(model_dir=exported_model_dir, db_path=tmp_path / "p3.db")
+    with TestClient(app) as client:
+        assert client.get("/config").json()["separation_enabled"] is False
+        rejected = client.post(
+            "/analyze?separate=true",
+            files={"file": ("song.wav", _wav_bytes(0.8), "audio/wav")},
+        )
+        assert rejected.status_code == 400
+
+        # Admin updates hmm_penalty and beat_sync -> reflected in /latest.json OTA manifest.
+        setup = client.post(
+            "/api/auth/setup", json={"username": "admin", "password": "secret-password"}
+        )
+        hdr = {"Authorization": f"Bearer {setup.json()['token']}"}
+        upd = client.put(
+            "/api/admin/settings",
+            headers=hdr,
+            json={"hmm_penalty": 3.5, "beat_sync": False},
+        )
+        assert upd.status_code == 200
+        ota = client.get("/latest.json").json()
+        assert ota["decoder_defaults"]["hmm_penalty"] == 3.5
+        assert ota["decoder_defaults"]["beat_sync"] is False
+
+        # Per-request overrides work cleanly on /analyze.
+        res = client.post(
+            "/analyze?hmm_penalty=1.5&beat_sync=true",
+            files={"file": ("song.wav", _wav_bytes(0.8), "audio/wav")},
+        )
+        assert res.status_code == 200
+        assert res.json()["audio"]["separated"] is False
+
+    # When separation is enabled, ?separate=true invokes harmonic separation cleanly.
+    monkeypatch.setattr(separate, "separate_harmonic_audio", lambda audio, sr: audio * 0.5)
+    sep_app = create_app(
+        model_dir=exported_model_dir,
+        db_path=tmp_path / "p3_sep.db",
+        enable_separation=True,
+    )
+    with TestClient(sep_app) as client:
+        assert client.get("/config").json()["separation_enabled"] is True
+        res = client.post(
+            "/analyze?separate=true",
+            files={"file": ("song.wav", _wav_bytes(0.8), "audio/wav")},
+        )
+        assert res.status_code == 200
+        assert res.json()["audio"]["separated"] is True

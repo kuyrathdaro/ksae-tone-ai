@@ -118,3 +118,77 @@ def test_key_capo_unique_waveform_and_lab_export():
     assert lines[0][2] == "N"
     assert format_chord(*parse_chord(lines[2][2]), mode="rich") == "G#/C"
     assert format_chord(*parse_chord(lines[3][2]), mode="rich") == "A#m7"
+
+
+def test_viterbi_hmm_eliminates_flicker_while_preserving_real_changes():
+    # 10 frames of C:maj with a 1-frame noisy G:7 glitch in the middle, then 10 frames of A:min7.
+    c_r = _one_hot(ROOTS.index("C"), len(ROOTS), high=4.0)
+    g_r = _one_hot(ROOTS.index("G"), len(ROOTS), high=2.5)
+    a_r = _one_hot(ROOTS.index("A"), len(ROOTS), high=4.0)
+
+    maj_q = _one_hot(QUALITIES.index("maj"), len(QUALITIES), high=4.0)
+    dom_q = _one_hot(QUALITIES.index("7"), len(QUALITIES), high=2.5)
+    min7_q = _one_hot(QUALITIES.index("min7"), len(QUALITIES), high=4.0)
+
+    c_b = _one_hot(BASSES.index("C"), len(BASSES), high=4.0)
+    a_b = _one_hot(BASSES.index("A"), len(BASSES), high=4.0)
+
+    roots = np.stack([c_r] * 4 + [g_r] + [c_r] * 5 + [a_r] * 10)
+    quals = np.stack([maj_q] * 4 + [dom_q] + [maj_q] * 5 + [min7_q] * 10)
+    basses = np.stack([c_b] * 10 + [a_b] * 10)
+
+    # Without smoothing or HMM, the single noisy frame leaks through.
+    raw_basic, raw_rich = decode_frames(roots, quals, basses, smooth_frames=1, hmm_penalty=0.0)
+    assert raw_basic[4] == "G"
+    assert raw_rich[4] == "G7/C"
+
+    # With HMM stability enabled (still smooth_frames=1), glitch disappears & real C -> Am7 stays.
+    hmm_basic, hmm_rich = decode_frames(roots, quals, basses, smooth_frames=1, hmm_penalty=3.0)
+    assert hmm_basic == ["C"] * 10 + ["Am"] * 10
+    assert hmm_rich == ["C"] * 10 + ["Am7"] * 10
+
+
+def test_beat_sync_snaps_boundaries_and_preserves_long_mv_intro():
+    # 50 frames at 0.1s/frame (5.0s total):
+    # - 0.0..3.0s (frames 0..29): 3.0s MV talking intro (> 2s, stays frame-level!).
+    #   Frames 0..24 are N, frames 25..29 start C early before first beat at 3.0s.
+    # - Beat 1: 3.0..4.0s (frames 30..39): 8 frames C + 2 glitch frames G -> pooled to C.
+    # - Beat 2: 4.0..5.0s (frames 40..49): 10 frames G -> pooled to G.
+    n_r = _one_hot(ROOTS.index("N"), len(ROOTS), high=5.0)
+    c_r = _one_hot(ROOTS.index("C"), len(ROOTS), high=5.0)
+    g_r = _one_hot(ROOTS.index("G"), len(ROOTS), high=5.0)
+
+    n_q = _one_hot(QUALITIES.index("N"), len(QUALITIES), high=5.0)
+    maj_q = _one_hot(QUALITIES.index("maj"), len(QUALITIES), high=5.0)
+
+    n_b = _one_hot(BASSES.index("N"), len(BASSES), high=5.0)
+    c_b = _one_hot(BASSES.index("C"), len(BASSES), high=5.0)
+    g_b = _one_hot(BASSES.index("G"), len(BASSES), high=5.0)
+
+    roots = np.stack([n_r] * 25 + [c_r] * 5 + [c_r] * 8 + [g_r] * 2 + [g_r] * 10)
+    quals = np.stack([n_q] * 25 + [maj_q] * 25)
+    basses = np.stack([n_b] * 25 + [c_b] * 13 + [g_b] * 12)
+    beats = [
+        {"time": 3.0, "bar": 1, "beat": 1},
+        {"time": 4.0, "bar": 1, "beat": 2},
+        {"time": 5.0, "bar": 1, "beat": 3},
+    ]
+
+    basic, rich = decode_frames(
+        roots,
+        quals,
+        basses,
+        smooth_frames=1,
+        hmm_penalty=1.0,
+        beat_sync=True,
+        beats=beats,
+        frame_seconds=0.1,
+    )
+    # Long MV intro preserves exact N -> C onset at frame 25.
+    assert basic[:25] == ["N"] * 25
+    assert basic[25:30] == ["C"] * 5
+    # Beat 1 (frames 30..39) is unified as C (late 2-frame G bleed snapped to Beat 2).
+    assert basic[30:40] == ["C"] * 10
+    assert basic[40:50] == ["G"] * 10
+    assert rich[30:40] == ["C"] * 10
+    assert rich[40:50] == ["G"] * 10

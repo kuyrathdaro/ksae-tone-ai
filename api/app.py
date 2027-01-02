@@ -113,6 +113,8 @@ class SettingsPatch(BaseModel):
     smooth_frames: int | None = Field(None, ge=1, le=51)
     min_duration: float | None = Field(None, ge=0.0, le=5.0)
     bass_threshold: float | None = Field(None, ge=0.0, le=1.0)
+    hmm_penalty: float | None = Field(None, ge=0.0, le=10.0)
+    beat_sync: bool | None = None
     max_upload_mb: int | None = Field(None, ge=1, le=500)
     maintenance_mode: bool | None = None
 
@@ -276,6 +278,7 @@ def create_app(
     login_max_attempts: int | None = None,
     login_window_sec: int | None = None,
     allowed_models_root: str | Path | None = None,
+    enable_separation: bool | None = None,
 ) -> FastAPI:
     """Create the Ksae Tone FastAPI application."""
     resolved_dir = model_dir if model_dir is not None else os.environ.get("KSAE_MODEL_DIR")
@@ -327,6 +330,11 @@ def create_app(
         else os.environ.get("KSAE_MODELS_ROOT", "").strip()
     )
     resolved_models_root = Path(models_root_raw) if models_root_raw else None
+    resolved_enable_separation = (
+        enable_separation
+        if enable_separation is not None
+        else _env_bool("KSAE_ENABLE_SEPARATION", False)
+    )
 
     login_limiter = _LoginRateLimiter(resolved_login_max, resolved_login_window)
     analyze_guard = _ConcurrencyGuard(resolved_max_concurrent)
@@ -514,6 +522,7 @@ def create_app(
             **predictor.config,
             "schema_version": SCHEMA_VERSION,
             "default_engine": settings["default_engine"],
+            "separation_enabled": resolved_enable_separation,
             "limits": {
                 "daily_analyze_limit": settings["daily_analyze_limit"],
                 "daily_wish_limit": settings["daily_wish_limit"],
@@ -542,6 +551,8 @@ def create_app(
                 "smooth_frames": settings["smooth_frames"],
                 "min_duration": settings["min_duration"],
                 "bass_threshold": settings["bass_threshold"],
+                "hmm_penalty": settings["hmm_penalty"],
+                "beat_sync": settings["beat_sync"],
             },
         }
 
@@ -576,6 +587,16 @@ def create_app(
         bass_threshold: Annotated[
             float | None, Query(ge=0.0, le=1.0, description="Slash-chord confidence")
         ] = None,
+        hmm_penalty: Annotated[
+            float | None, Query(ge=0.0, le=10.0, description="Viterbi chord stability penalty")
+        ] = None,
+        beat_sync: Annotated[
+            bool | None, Query(description="Snap chord transitions to detected beats")
+        ] = None,
+        separate: Annotated[
+            bool,
+            Query(description="Remove vocals/drums first (needs KSAE_ENABLE_SEPARATION)"),
+        ] = False,
         save: Annotated[bool, Query(description="Store analysis for Moderator review")] = True,
     ) -> dict:
         store: Store = app.state.store
@@ -594,6 +615,12 @@ def create_app(
             raise HTTPException(
                 status_code=503,
                 detail="No model loaded; set KSAE_MODEL_DIR or activate a model in Admin.",
+            )
+
+        if separate and not resolved_enable_separation:
+            raise HTTPException(
+                status_code=400,
+                detail="Stem separation is disabled on this server.",
             )
 
         client_key = _client_key(request, trust_proxy=resolved_trust_proxy)
@@ -625,6 +652,8 @@ def create_app(
         eff_bass = (
             bass_threshold if bass_threshold is not None else float(settings["bass_threshold"])
         )
+        eff_hmm = hmm_penalty if hmm_penalty is not None else float(settings["hmm_penalty"])
+        eff_beat_sync = beat_sync if beat_sync is not None else bool(settings["beat_sync"])
 
         if not analyze_guard.try_acquire():
             raise HTTPException(
@@ -654,15 +683,23 @@ def create_app(
                         lambda: predictor.predict_file(
                             target,
                             max_duration=resolved_max_duration,
+                            separate=separate,
                             transpose=transpose,
                             smooth_frames=eff_smooth,
                             min_duration=eff_min_dur,
                             bass_threshold=eff_bass,
+                            hmm_penalty=eff_hmm,
+                            beat_sync=eff_beat_sync,
                         )
                     )
                 except RuntimeError as error:
                     logger.exception("Audio analysis runtime error")
                     store.record_usage(client_key, "analyze", status="error")
+                    if separate and "demucs" in str(error).lower():
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Stem separation is not available on this server.",
+                        ) from error
                     raise HTTPException(
                         status_code=500, detail="Audio analysis failed due to a server error."
                     ) from error

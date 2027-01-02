@@ -20,6 +20,8 @@ DEFAULT_SETTINGS: dict = {
     "smooth_frames": 5,
     "min_duration": 0.35,
     "bass_threshold": 0.5,
+    "hmm_penalty": 2.0,
+    "beat_sync": True,
     "max_upload_mb": 100,
     "maintenance_mode": False,
 }

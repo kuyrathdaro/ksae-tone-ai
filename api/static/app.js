@@ -105,6 +105,8 @@ const I18N = {
     set_smooth: "Smooth Frames",
     set_min_dur: "Min Chord Duration (s)",
     set_bass_thresh: "Slash Bass Threshold",
+    set_hmm_penalty: "HMM Stability Penalty",
+    set_beat_sync: "Beat-Synced Decoding (snap chords to beats)",
     set_maintenance: "Maintenance Mode (pause guest uploads)",
     btn_save_settings: "Save Settings",
     register_model: "Register Model Version",
@@ -229,6 +231,8 @@ const I18N = {
     set_smooth: "កម្រិតរលូន (Smooth Frames)",
     set_min_dur: "រយៈពេលអាគ័រខ្លីបំផុត (វិនាទី)",
     set_bass_thresh: "កម្រិតជឿជាក់ Slash Bass",
+    set_hmm_penalty: "កម្រិតស្ថេរភាពអាគ័រ (HMM)",
+    set_beat_sync: "ផ្គូផ្គងអាគ័រតាមចង្វាក់ (Beat-Sync)",
     set_maintenance: "បើក Maintenance Mode (ផ្អាកអ្នកប្រើទូទៅ)",
     btn_save_settings: "រក្សាទុកការកំណត់",
     register_model: "ចុះឈ្មោះកំណែម៉ូដែលថ្មី",
@@ -1198,6 +1202,8 @@ async function loadAdminSettings() {
     $("set-smooth").value = settings.smooth_frames;
     $("set-min-dur").value = settings.min_duration;
     $("set-bass-thresh").value = settings.bass_threshold;
+    $("set-hmm-penalty").value = settings.hmm_penalty ?? 2.0;
+    $("set-beat-sync").checked = settings.beat_sync !== false;
     $("set-maintenance").checked = Boolean(settings.maintenance_mode);
   } catch (err) {
     showToast(err.message, true);
@@ -1506,6 +1512,8 @@ function init() {
           smooth_frames: Number($("set-smooth").value),
           min_duration: Number($("set-min-dur").value),
           bass_threshold: Number($("set-bass-thresh").value),
+          hmm_penalty: Number($("set-hmm-penalty").value),
+          beat_sync: $("set-beat-sync").checked,
           maintenance_mode: $("set-maintenance").checked,
         }),
       });
