@@ -15,7 +15,7 @@ chord modes.
 | --- | --- |
 | `notebooks/` | Kaggle notebooks: `01_prepare_data`, `02_train_export` |
 | `src/ksae_tone/` | The pipeline, structured model, ONNX exporter, and Basic/Rich decoder |
-| `api/` | FastAPI server for analyzing MP3/WAV audio and MV video files |
+| `api/` | FastAPI Android chord API, bilingual KH/EN web player, wish queue, and Admin/Mod console |
 | `tests/` | Unit tests, API tests, and an end-to-end run on synthetic audio |
 | `data/` | Local datasets (not committed) |
 

@@ -1,4 +1,4 @@
-"""Tests for the FastAPI chord-analysis backend."""
+"""Tests for the FastAPI chord API, Android OTA manifest, rate limits, wishes, RBAC, and Web UI."""
 
 import io
 from dataclasses import asdict
@@ -45,7 +45,7 @@ def exported_model_dir(tmp_path_factory):
         },
         checkpoint,
     )
-    out_dir = root / "exported"
+    out_dir = root / "v0.1.0"
     export_onnx(checkpoint, out_dir)
     return out_dir
 
@@ -58,20 +58,26 @@ def _wav_bytes(seconds: float = 1.5, sample_rate: int = 22050) -> bytes:
     return buf.getvalue()
 
 
-def test_api_without_model_returns_503():
-    with TestClient(create_app(model_dir=None)) as client:
-        assert client.get("/health").json() == {
-            "status": "ok",
-            "model_loaded": False,
-            "model_dir": None,
-        }
+def test_api_without_model_returns_503_and_serves_web(tmp_path):
+    app = create_app(model_dir=None, db_path=tmp_path / "test.db")
+    with TestClient(app) as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "Ksae Tone" in page.text
+
+        health = client.get("/health").json()
+        assert health["status"] == "ok"
+        assert health["model_loaded"] is False
+        assert health["needs_setup"] is True
+
         assert client.get("/config").status_code == 503
         res = client.post("/analyze", files={"file": ("song.wav", _wav_bytes(), "audio/wav")})
         assert res.status_code == 503
 
 
-def test_api_analyze_returns_basic_rich_and_transpose(exported_model_dir):
-    with TestClient(create_app(model_dir=exported_model_dir, max_upload_mb=1)) as client:
+def test_api_analyze_returns_chord_ai_format_and_transpose(exported_model_dir, tmp_path):
+    app = create_app(model_dir=exported_model_dir, max_upload_mb=1, db_path=tmp_path / "test.db")
+    with TestClient(app) as client:
         health = client.get("/health")
         assert health.status_code == 200
         assert health.json()["model_loaded"] is True
@@ -83,8 +89,20 @@ def test_api_analyze_returns_basic_rich_and_transpose(exported_model_dir):
         res = client.post("/analyze", files={"file": ("song.wav", _wav_bytes(), "audio/wav")})
         assert res.status_code == 200
         body = res.json()
+        assert body["schema_version"] == "1.0"
+        assert body["engine"]["name"] == "ksae-tone"
         assert body["duration"] == pytest.approx(1.5, abs=0.01)
-        assert body["chords"] == [{"start": 0.0, "end": 1.5, "basic": "G", "rich": "G/B"}]
+        assert body["audio"]["music_start"] == 0.0
+        assert body["audio"]["key"]["tonic"] == "G"
+        assert len(body["waveform"]) > 10
+        assert body["unique_chords"] == {"basic": ["G"], "rich": ["G/B"]}
+        assert body["analysis_id"] == 1
+        assert body["chords"][0]["basic"] == "G"
+        assert body["chords"][0]["rich"] == "G/B"
+        assert body["chords"][0]["root"] == "G"
+        assert body["chords"][0]["quality"] == "maj"
+        assert body["chords"][0]["bass"] == "B"
+        assert body["chords"][0]["confidence"] > 0.8
 
         # Transpose / Capo shifts both basic and rich slash chords.
         shifted = client.post(
@@ -92,13 +110,13 @@ def test_api_analyze_returns_basic_rich_and_transpose(exported_model_dir):
             files={"file": ("song.wav", _wav_bytes(), "audio/wav")},
         )
         assert shifted.status_code == 200
-        assert shifted.json()["chords"] == [
-            {"start": 0.0, "end": 1.5, "basic": "F", "rich": "F/A"}
-        ]
+        seg = shifted.json()["chords"][0]
+        assert (seg["basic"], seg["rich"], seg["root"], seg["bass"]) == ("F", "F/A", "F", "A")
 
 
-def test_api_rejects_empty_and_oversized_uploads(exported_model_dir):
-    with TestClient(create_app(model_dir=exported_model_dir, max_upload_mb=1)) as client:
+def test_api_rejects_empty_and_oversized_uploads(exported_model_dir, tmp_path):
+    app = create_app(model_dir=exported_model_dir, max_upload_mb=1, db_path=tmp_path / "test.db")
+    with TestClient(app) as client:
         empty = client.post("/analyze", files={"file": ("empty.wav", b"", "audio/wav")})
         assert empty.status_code == 400
 
@@ -106,3 +124,127 @@ def test_api_rejects_empty_and_oversized_uploads(exported_model_dir):
             "/analyze", files={"file": ("huge.wav", b"0" * (1024 * 1024 + 1), "audio/wav")}
         )
         assert too_big.status_code == 413
+
+
+def test_daily_limits_wishes_rbac_and_ota_manifest(exported_model_dir, tmp_path):
+    app = create_app(model_dir=exported_model_dir, db_path=tmp_path / "rbac.db")
+    with TestClient(app) as client:
+        # 1. Setup first admin account; second setup attempt must be forbidden.
+        setup = client.post(
+            "/api/auth/setup", json={"username": "admin", "password": "secret-password"}
+        )
+        assert setup.status_code == 201
+        admin_token = setup.json()["token"]
+        admin_hdr = {"Authorization": f"Bearer {admin_token}"}
+        assert (
+            client.post(
+                "/api/auth/setup", json={"username": "other", "password": "secret-password"}
+            ).status_code
+            == 403
+        )
+
+        # 2. Admin sets strict daily limits (1 analyze/day, 1 wish/day) and registers OTA model.
+        put_set = client.put(
+            "/api/admin/settings",
+            headers=admin_hdr,
+            json={"daily_analyze_limit": 1, "daily_wish_limit": 1, "default_engine": "on_device"},
+        )
+        assert put_set.status_code == 200
+        reg = client.post(
+            "/api/admin/models",
+            headers=admin_hdr,
+            json={
+                "version": "v0.2.0",
+                "name": "Ksae Tone Khmer v0.2.0",
+                "model_dir": str(exported_model_dir),
+                "model_url": "https://huggingface.co/kuyrathdaro/ksae-tone/resolve/v0.2.0/model.onnx",
+                "config_url": "https://huggingface.co/kuyrathdaro/ksae-tone/resolve/v0.2.0/config.json",
+                "sha256": "deadbeef",
+                "activate": True,
+            },
+        )
+        assert reg.status_code == 201
+        ota = client.get("/latest.json").json()
+        assert ota["version"] == "v0.2.0"
+        assert ota["default_engine"] == "on_device"
+        assert ota["sha256"] == "deadbeef"
+
+        # 3. Admin creates a Moderator account.
+        mod_create = client.post(
+            "/api/admin/users",
+            headers=admin_hdr,
+            json={"username": "khmod", "password": "mod-password", "role": "moderator"},
+        )
+        assert mod_create.status_code == 201
+
+        # 4. Guest user hits daily analyze limit (1 allowed, 2nd returns 429).
+        client.cookies.clear()
+        guest_hdr = {"X-Client-Id": "android-guest-1"}
+        r1 = client.post(
+            "/analyze", headers=guest_hdr, files={"file": ("kh.wav", _wav_bytes(), "audio/wav")}
+        )
+        assert r1.status_code == 200
+        analysis_id = r1.json()["analysis_id"]
+        r2 = client.post(
+            "/analyze", headers=guest_hdr, files={"file": ("kh.wav", _wav_bytes(), "audio/wav")}
+        )
+        assert r2.status_code == 429
+
+        # 5. Guest user submits a Khmer song wish (1 allowed, 2nd returns 429).
+        w1 = client.post(
+            "/api/wishes",
+            headers=guest_hdr,
+            json={"song_title": "ស្នេហ៍គ្រាដំបូង", "artist": "Khmer Artist", "language": "km"},
+        )
+        assert w1.status_code == 201
+        wish_id = w1.json()["wish"]["id"]
+        w2 = client.post(
+            "/api/wishes",
+            headers=guest_hdr,
+            json={"song_title": "Another Song", "language": "en"},
+        )
+        assert w2.status_code == 429
+
+        # 6. Moderator signs in: can approve wish & verify/export .lab, cannot touch Admin routes.
+        mod_login = client.post(
+            "/api/auth/login", json={"username": "khmod", "password": "mod-password"}
+        )
+        assert mod_login.status_code == 200
+        mod_hdr = {"Authorization": f"Bearer {mod_login.json()['token']}"}
+
+        assert client.get("/api/admin/settings", headers=mod_hdr).status_code == 403
+        assert client.get("/api/admin/users", headers=mod_hdr).status_code == 403
+
+        approved = client.patch(
+            f"/api/mod/wishes/{wish_id}",
+            headers=mod_hdr,
+            json={"status": "approved", "moderator_note": "Added to review queue"},
+        )
+        assert approved.status_code == 200
+        assert approved.json()["wish"]["status"] == "approved"
+
+        edited = client.patch(
+            f"/api/mod/analyses/{analysis_id}",
+            headers=mod_hdr,
+            json={
+                "title": "Verified Khmer Song",
+                "status": "verified",
+                "chords": [
+                    {
+                        "start": 0.0,
+                        "end": 1.5,
+                        "basic": "G",
+                        "rich": "G/B",
+                        "root": "G",
+                        "quality": "maj",
+                        "bass": "B",
+                    }
+                ],
+            },
+        )
+        assert edited.status_code == 200
+        assert edited.json()["analysis"]["status"] == "verified"
+
+        lab = client.get(f"/api/mod/analyses/{analysis_id}/export.lab", headers=mod_hdr)
+        assert lab.status_code == 200
+        assert "0.000 1.500 G:maj/3" in lab.text
