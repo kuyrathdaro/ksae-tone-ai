@@ -9,33 +9,33 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from .chords import IGNORE, label_to_id, transpose_id
+from .chords import IGNORE, NO_CHORD, parse_chord
 from .features import FeatureConfig, extract_file
 
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".ogg"}
 MANIFEST = "manifest.json"
 
 
-def read_lab(path: Path) -> list[tuple[float, float, int]]:
-    """Read ``start end label`` lines (seconds, Harte labels)."""
+def read_lab(path: Path) -> list[tuple[float, float, tuple[int, int, int]]]:
+    """Read ``start end label`` lines (seconds, Harte labels) as structured chord tuples."""
     segments = []
     for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         if not line.strip():
             continue
         try:
             start, end, label = line.split()
-            segments.append((float(start), float(end), label_to_id(label)))
+            segments.append((float(start), float(end), parse_chord(label)))
         except ValueError as error:
             raise ValueError(f"{path}:{number}: {error}") from error
     return segments
 
 
 def frame_labels(segments, n_frames: int, frame_seconds: float) -> np.ndarray:
-    """Label each frame; frames that no segment covers are IGNORE."""
+    """Label each frame with ``(root, quality, bass)``; uncovered frames are IGNORE."""
     times = np.arange(n_frames) * frame_seconds
-    labels = np.full(n_frames, IGNORE, dtype=np.int64)
-    for start, end, chord_id in segments:
-        labels[(times >= start) & (times < end)] = chord_id
+    labels = np.full((n_frames, 3), IGNORE, dtype=np.int64)
+    for start, end, chord in segments:
+        labels[(times >= start) & (times < end)] = chord
     return labels
 
 
@@ -102,7 +102,7 @@ def load_manifest(data_dir: str | Path) -> dict:
 
 
 def pitch_shift(features: np.ndarray, labels: np.ndarray, semitones: int, bins_per_octave: int):
-    """Transpose by moving CQT bins, filling the vacated bins with silence."""
+    """Transpose by moving CQT bins and rotating root and bass labels (quality is unchanged)."""
     bins = semitones * bins_per_octave // 12
     shifted = np.zeros_like(features)
     if bins > 0:
@@ -111,7 +111,12 @@ def pitch_shift(features: np.ndarray, labels: np.ndarray, semitones: int, bins_p
         shifted[:, :bins] = features[:, -bins:]
     else:
         shifted[:] = features
-    return shifted, np.array([transpose_id(int(i), semitones) for i in labels], dtype=np.int64)
+
+    transposed = np.array(labels, dtype=np.int64, copy=True)
+    for col in (0, 2):  # root and bass rotate by semitones; quality (col 1) stays unchanged
+        pitched = transposed[:, col] > NO_CHORD
+        transposed[pitched, col] = 1 + (transposed[pitched, col] - 1 + semitones) % 12
+    return shifted, transposed
 
 
 class ChordDataset(Dataset):
@@ -143,5 +148,5 @@ class ChordDataset(Dataset):
             missing = self.window - len(features)
             if missing:
                 features = np.pad(features, ((0, missing), (0, 0)))
-                labels = np.pad(labels, (0, missing), constant_values=IGNORE)
+                labels = np.pad(labels, ((0, missing), (0, 0)), constant_values=IGNORE)
         return torch.from_numpy(features), torch.from_numpy(labels)

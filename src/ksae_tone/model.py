@@ -1,16 +1,18 @@
-"""Frame-wise chord classifier."""
+"""Frame-wise structured chord classifier (root, quality, and bass heads)."""
 
 import torch
 from torch import nn
 
-from .chords import LABELS
+from .chords import BASSES, QUALITIES, ROOTS
 
 
 class ChordNet(nn.Module):
-    """2D convolutions over the CQT, then dilated temporal convolutions.
+    """2D convolutions over the CQT, then dilated temporal convolutions with 3 output heads.
 
     Convolutional only, so it accepts any number of frames and exports cleanly to ONNX.
-    Input: (batch, frames, n_bins). Output: (batch, frames, len(LABELS)) logits.
+    Input: (batch, frames, n_bins).
+    Output: tuple of ``(root_logits, quality_logits, bass_logits)`` with shapes
+    ``(batch, frames, 13)``, ``(batch, frames, 14)``, ``(batch, frames, 13)``.
     """
 
     def __init__(self, n_bins: int, channels: int = 32, hidden: int = 128, dropout: float = 0.2):
@@ -39,12 +41,18 @@ class ChordNet(nn.Module):
             )
             for dilation in (1, 2, 4, 8, 16)
         )
-        self.classify = nn.Conv1d(hidden, len(LABELS), 1)
+        self.root_head = nn.Conv1d(hidden, len(ROOTS), 1)
+        self.quality_head = nn.Conv1d(hidden, len(QUALITIES), 1)
+        self.bass_head = nn.Conv1d(hidden, len(BASSES), 1)
 
-    def forward(self, features: torch.Tensor) -> torch.Tensor:
+    def forward(self, features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         x = self.input_norm(features.transpose(1, 2)).transpose(1, 2)
         x = self.spectral(x.unsqueeze(1))  # (batch, channels, frames, bins)
         x = self.project(x.transpose(2, 3).flatten(1, 2))
         for block in self.temporal:
             x = x + block(x)
-        return self.classify(x).transpose(1, 2)
+        return (
+            self.root_head(x).transpose(1, 2),
+            self.quality_head(x).transpose(1, 2),
+            self.bass_head(x).transpose(1, 2),
+        )

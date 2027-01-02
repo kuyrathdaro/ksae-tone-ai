@@ -15,7 +15,28 @@ def _check_version(version: str) -> None:
 
 
 def _model_card(repo_id: str, version: str, config: dict) -> str:
-    accuracy = config["metrics"]["val_frame_accuracy"]
+    metrics = config["metrics"]
+    accuracy = metrics["val_frame_accuracy"]
+    if "vocab" in config:
+        vocab = config["vocab"]
+        summary = (
+            f"Structured frame-wise chord detection ({len(vocab['roots'])} roots, "
+            f"{len(vocab['qualities'])} qualities, {len(vocab['basses'])} basses) "
+            "supporting both basic and rich chord modes."
+        )
+        outputs = (
+            f"- Outputs `root_logits`, `quality_logits`, `bass_logits`: one frame every "
+            f"{config['features']['hop_length']} samples"
+        )
+    else:
+        summary = (
+            "Frame-wise chord detection: major and minor triads plus no-chord "
+            f"({len(config['labels'])} classes)."
+        )
+        outputs = (
+            f"- Output `logits`: shape (batch, frames, {len(config['labels'])}), one frame every "
+            f"{config['features']['hop_length']} samples"
+        )
     return f"""---
 library_name: onnx
 tags:
@@ -25,15 +46,14 @@ tags:
 
 # {repo_id.split("/")[-1]} {version}
 
-Frame-wise chord detection: major and minor triads plus no-chord ({len(config["labels"])} classes).
+{summary}
 
 - Validation frame accuracy: {accuracy:.4f}
 - Input `audio`: float32 mono samples at {config["features"]["sample_rate"]} Hz,
   shape (batch, samples)
-- Output `logits`: shape (batch, frames, {len(config["labels"])}), one frame every
-  {config["features"]["hop_length"]} samples
+{outputs}
 
-Labels, in class order, and audio settings are in `config.json`.
+Vocabulary and audio settings are in `config.json`.
 """
 
 

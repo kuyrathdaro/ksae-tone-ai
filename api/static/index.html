@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ksae Tone — Khmer &amp; Global AI Chord Studio</title>
+  <meta name="description" content="Analyze MP3 and MV songs into synced Basic and Rich chords, submit song requests, and manage engines for the Ksae Tone Android app.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+Khmer:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#analyze" id="brand-link">
+        <span class="brand-mark" aria-hidden="true">KT</span>
+        <span class="brand-text">
+          <strong>Ksae Tone</strong>
+          <small data-i18n="brand_sub">AI Chord Studio</small>
+        </span>
+      </a>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <button type="button" class="nav-btn active" data-view="analyze" id="nav-analyze" data-i18n="nav_analyze">Analyze</button>
+        <button type="button" class="nav-btn" data-view="wishes" id="nav-wishes" data-i18n="nav_wishes">Song Requests</button>
+        <button type="button" class="nav-btn" data-view="admin" id="nav-admin" data-i18n="nav_admin">Admin / Mod</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="lang-switch" role="group" aria-label="Language switch">
+          <button type="button" class="lang-btn" data-lang="km" id="lang-km">ខ្មែរ</button>
+          <button type="button" class="lang-btn" data-lang="en" id="lang-en">EN</button>
+        </div>
+        <span class="staff-chip hidden" id="staff-chip"></span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- VIEW 1: ANALYZE & CHORD PLAYER -->
+    <section id="view-analyze" class="view active">
+      <div class="hero-row">
+        <div>
+          <h1 data-i18n="hero_title">Detect Basic &amp; Rich Chords for Any Song or MV</h1>
+          <p class="subtitle" data-i18n="hero_sub">Upload an MP3, WAV, or Khmer MV video. Switch Basic &amp; Rich chords, apply Capo, and sync live.</p>
+        </div>
+        <div class="quota-box" id="analyze-quota-box">
+          <span class="quota-label" data-i18n="quota_today">Daily limit</span>
+          <strong id="analyze-quota-text">—</strong>
+        </div>
+      </div>
+
+      <div class="upload-panel" id="drop-zone">
+        <div class="upload-main">
+          <input type="file" id="audio-input" accept="audio/*,video/*,.mp3,.wav,.flac,.ogg,.m4a,.mp4,.mov,.mkv,.webm" hidden>
+          <div class="upload-copy">
+            <strong id="upload-filename" data-i18n="upload_prompt">Drop an MP3, WAV, or MV (.mp4) here</strong>
+            <span class="muted" data-i18n="upload_hint">Chords stay synced with MV intros and talking scenes (N = No Chord).</span>
+          </div>
+          <div class="upload-controls">
+            <button type="button" class="btn btn-primary" id="btn-choose-file" data-i18n="btn_choose">Choose Audio / MV</button>
+            <button type="button" class="btn btn-secondary" id="btn-analyze" disabled data-i18n="btn_analyze">Analyze Chords</button>
+            <button type="button" class="btn btn-ghost" id="btn-demo" data-i18n="btn_demo">Try Demo Song</button>
+          </div>
+        </div>
+        <div class="model-status-line" id="model-status-line"></div>
+      </div>
+
+      <!-- PLAYER STAGE -->
+      <div id="player-workspace" class="workspace hidden">
+        <div class="stage-grid">
+          <div class="card now-playing-card">
+            <div class="now-header">
+              <span class="label-caps" data-i18n="current_chord">Current Chord</span>
+              <span class="meta-pills" id="song-meta-pills"></span>
+            </div>
+            <div class="chord-spotlight">
+              <div class="chord-current" id="chord-current">N</div>
+              <div class="chord-next-wrap">
+                <span class="label-caps" data-i18n="next_chord">Next</span>
+                <div class="chord-next" id="chord-next">—</div>
+              </div>
+            </div>
+
+            <div class="media-wrap">
+              <video id="mv-player" class="mv-player hidden" controls playsinline></video>
+              <audio id="audio-player" class="audio-player" controls></audio>
+            </div>
+
+            <div class="waveform-wrap" id="waveform-wrap" title="Click to seek">
+              <div class="waveform-bars" id="waveform-bars"></div>
+              <div class="waveform-playhead" id="waveform-playhead"></div>
+            </div>
+          </div>
+
+          <div class="card controls-card">
+            <div class="control-group">
+              <span class="label-caps" data-i18n="chord_mode">Chord Mode</span>
+              <div class="segmented" role="group">
+                <button type="button" class="seg-btn active" data-mode="basic" id="mode-basic" data-i18n="mode_basic">Basic (Maj/Min)</button>
+                <button type="button" class="seg-btn" data-mode="rich" id="mode-rich" data-i18n="mode_rich">Rich (7th / Slash)</button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="row-between">
+                <span class="label-caps" data-i18n="capo_transpose">Capo / Transpose</span>
+                <strong class="mono" id="capo-readout">0</strong>
+              </div>
+              <div class="stepper">
+                <button type="button" class="btn btn-sm btn-ghost" id="capo-minus">-1</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="capo-reset" data-i18n="reset">Reset</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="capo-plus">+1</button>
+              </div>
+              <div class="capo-chips" id="capo-chips"></div>
+            </div>
+
+            <div class="control-group">
+              <span class="label-caps" data-i18n="playback_speed">Speed</span>
+              <div class="segmented" role="group">
+                <button type="button" class="seg-btn" data-speed="0.75" id="speed-075">0.75×</button>
+                <button type="button" class="seg-btn active" data-speed="1" id="speed-100">1.0×</button>
+                <button type="button" class="seg-btn" data-speed="1.25" id="speed-125">1.25×</button>
+              </div>
+            </div>
+
+            <div class="control-actions">
+              <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-skip-intro" data-i18n="skip_intro">Skip MV Intro</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-download-json" data-i18n="download_json">Download JSON</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between section-head">
+            <h2 data-i18n="unique_chords_title">Chords in This Song</h2>
+            <span class="muted mono" id="song-title-badge"></span>
+          </div>
+          <div class="chord-palette" id="unique-chords-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="row-between section-head">
+            <h2 data-i18n="timeline_title">Chord Timeline (Click any chord to jump)</h2>
+            <span class="muted" id="timeline-count"></span>
+          </div>
+          <div class="chord-grid" id="chord-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: USER SONG REQUEST / WISH QUEUE -->
+    <section id="view-wishes" class="view">
+      <div class="hero-row">
+        <div>
+          <h2 class="page-heading" data-i18n="wish_title">Request a Khmer or International Song</h2>
+          <p class="subtitle" data-i18n="wish_sub">Submit a song wish for our moderators to review, verify chords, and publish.</p>
+        </div>
+        <div class="quota-box">
+          <span class="quota-label" data-i18n="wish_quota_label">Daily wishes left</span>
+          <strong id="wish-quota-text">—</strong>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <form id="wish-form" class="card form-card">
+          <h3 data-i18n="wish_form_title">New Song Request</h3>
+          <label>
+            <span data-i18n="field_song_title">Song Title *</span>
+            <input type="text" id="wish-song-title" required maxlength="160" placeholder="e.g. ស្នេហ៍គ្រាដំបូង / Song name">
+          </label>
+          <label>
+            <span data-i18n="field_artist">Artist</span>
+            <input type="text" id="wish-artist" maxlength="120" placeholder="e.g. Tena, Noly, Sinn Sisamouth...">
+          </label>
+          <label>
+            <span data-i18n="field_link">MV / Audio Link (optional)</span>
+            <input type="url" id="wish-url" maxlength="400" placeholder="https://...">
+          </label>
+          <label>
+            <span data-i18n="field_requester">Your Name (optional)</span>
+            <input type="text" id="wish-requester" maxlength="80">
+          </label>
+          <label>
+            <span data-i18n="field_notes">Notes (optional)</span>
+            <textarea id="wish-notes" rows="3" maxlength="600" placeholder="Key, acoustic cover, rich slash chords..."></textarea>
+          </label>
+          <button type="submit" class="btn btn-primary" id="btn-submit-wish" data-i18n="btn_submit_wish">Submit Request</button>
+        </form>
+
+        <div class="card">
+          <div class="row-between section-head">
+            <h3 data-i18n="wish_queue_title">Community Request Queue</h3>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-refresh-wishes" data-i18n="btn_refresh">Refresh</button>
+          </div>
+          <div id="public-wishes-list" class="list-stack"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: ADMIN & MODERATOR CONSOLE -->
+    <section id="view-admin" class="view">
+      <!-- Auth / Setup Panel -->
+      <div id="auth-panel" class="auth-wrap">
+        <form id="setup-form" class="card form-card hidden">
+          <h2 data-i18n="setup_title">Create First Admin Account</h2>
+          <p class="muted" data-i18n="setup_sub">No staff accounts exist yet. Create the initial Admin to manage limits, models, and moderators.</p>
+          <label>
+            <span data-i18n="field_username">Username</span>
+            <input type="text" id="setup-username" required minlength="3" autocomplete="username" value="admin">
+          </label>
+          <label>
+            <span data-i18n="field_password">Password (min 6 chars)</span>
+            <input type="password" id="setup-password" required minlength="6" autocomplete="new-password">
+          </label>
+          <button type="submit" class="btn btn-primary" id="btn-setup-submit" data-i18n="btn_create_admin">Create Admin</button>
+        </form>
+
+        <form id="login-form" class="card form-card hidden">
+          <h2 data-i18n="login_title">Admin &amp; Moderator Sign In</h2>
+          <p class="muted" data-i18n="login_sub">Moderators review song requests &amp; chords. Admins also manage limits, engines, and staff.</p>
+          <label>
+            <span data-i18n="field_username">Username</span>
+            <input type="text" id="login-username" required autocomplete="username">
+          </label>
+          <label>
+            <span data-i18n="field_password">Password</span>
+            <input type="password" id="login-password" required autocomplete="current-password">
+          </label>
+          <button type="submit" class="btn btn-primary" id="btn-login-submit" data-i18n="btn_sign_in">Sign In</button>
+        </form>
+      </div>
+
+      <!-- Authenticated Console -->
+      <div id="console-panel" class="hidden">
+        <div class="hero-row">
+          <div>
+            <h2 class="page-heading" data-i18n="console_title">Management Console</h2>
+            <p class="subtitle" id="console-welcome"></p>
+          </div>
+          <button type="button" class="btn btn-ghost" id="btn-logout" data-i18n="btn_logout">Sign Out</button>
+        </div>
+
+        <div class="subnav" id="admin-subnav">
+          <button type="button" class="subnav-btn active" data-tab="mod-wishes" id="tab-mod-wishes" data-i18n="tab_mod_wishes">Moderate Requests</button>
+          <button type="button" class="subnav-btn" data-tab="mod-analyses" id="tab-mod-analyses" data-i18n="tab_mod_analyses">Review Chords &amp; .lab</button>
+          <button type="button" class="subnav-btn admin-only" data-tab="admin-overview" id="tab-admin-overview" data-i18n="tab_overview">Overview &amp; Android OTA</button>
+          <button type="button" class="subnav-btn admin-only" data-tab="admin-settings" id="tab-admin-settings" data-i18n="tab_settings">Limits &amp; Engine</button>
+          <button type="button" class="subnav-btn admin-only" data-tab="admin-models" id="tab-admin-models" data-i18n="tab_models">Models</button>
+          <button type="button" class="subnav-btn admin-only" data-tab="admin-staff" id="tab-admin-staff" data-i18n="tab_staff">Moderators &amp; Staff</button>
+        </div>
+
+        <!-- TAB: MODERATE WISHES -->
+        <div id="panel-mod-wishes" class="tab-panel active">
+          <div class="card">
+            <div class="row-between section-head">
+              <h3 data-i18n="tab_mod_wishes">Moderate Requests</h3>
+              <select id="mod-wish-filter">
+                <option value="" data-i18n="filter_all">All Statuses</option>
+                <option value="pending" data-i18n="status_pending">Pending</option>
+                <option value="approved" data-i18n="status_approved">Approved</option>
+                <option value="completed" data-i18n="status_completed">Completed</option>
+                <option value="rejected" data-i18n="status_rejected">Rejected</option>
+              </select>
+            </div>
+            <div id="mod-wishes-list" class="list-stack"></div>
+          </div>
+        </div>
+
+        <!-- TAB: MODERATE ANALYSES / CHORD EDITOR -->
+        <div id="panel-mod-analyses" class="tab-panel">
+          <div class="two-col">
+            <div class="card">
+              <div class="row-between section-head">
+                <h3 data-i18n="analyzed_songs">Analyzed Songs</h3>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-refresh-analyses" data-i18n="btn_refresh">Refresh</button>
+              </div>
+              <div id="mod-analyses-list" class="list-stack"></div>
+            </div>
+            <div class="card" id="chord-editor-card">
+              <h3 data-i18n="editor_title">Chord Reviewer &amp; .lab Exporter</h3>
+              <p class="muted" id="editor-placeholder" data-i18n="editor_pick">Select an analyzed song on the left to review or fix chords and export Harte .lab annotations for Kaggle training.</p>
+              <div id="editor-body" class="hidden">
+                <label>
+                  <span data-i18n="field_song_title">Song Title</span>
+                  <input type="text" id="editor-title">
+                </label>
+                <div id="editor-rows" class="editor-rows"></div>
+                <div class="row-actions">
+                  <button type="button" class="btn btn-primary" id="btn-save-verified" data-i18n="btn_save_verified">Save &amp; Mark Verified</button>
+                  <a class="btn btn-secondary" id="btn-export-lab" href="#" download data-i18n="btn_export_lab">Download .lab</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB: ADMIN OVERVIEW & ANDROID OTA -->
+        <div id="panel-admin-overview" class="tab-panel">
+          <div class="stats-grid" id="admin-stats-grid"></div>
+          <div class="card">
+            <div class="row-between section-head">
+              <h3 data-i18n="ota_title">Android OTA Manifest (/latest.json)</h3>
+              <a class="btn btn-ghost btn-sm" href="/latest.json" target="_blank" rel="noopener">Open /latest.json</a>
+            </div>
+            <p class="muted" data-i18n="ota_desc">Your Android app checks this URL to switch models or toggle API vs. On-Device mode without a Play Store update.</p>
+            <pre class="code-preview" id="ota-preview"></pre>
+          </div>
+        </div>
+
+        <!-- TAB: ADMIN SETTINGS & DAILY LIMITS -->
+        <div id="panel-admin-settings" class="tab-panel">
+          <form id="settings-form" class="card form-card">
+            <h3 data-i18n="settings_title">User Request Limits &amp; Engine Controls</h3>
+            <div class="form-grid">
+              <label>
+                <span data-i18n="set_analyze_limit">Daily Analyze Limit / User</span>
+                <input type="number" id="set-daily-analyze" min="0" max="10000">
+              </label>
+              <label>
+                <span data-i18n="set_wish_limit">Daily Song Requests / User</span>
+                <input type="number" id="set-daily-wish" min="0" max="1000">
+              </label>
+              <label>
+                <span data-i18n="set_default_engine">Default Android Engine</span>
+                <select id="set-default-engine">
+                  <option value="api">API Server (FastAPI)</option>
+                  <option value="on_device">On-Device (Android ONNX)</option>
+                </select>
+              </label>
+              <label>
+                <span data-i18n="set_max_upload">Max Upload Size (MB)</span>
+                <input type="number" id="set-max-upload" min="1" max="500">
+              </label>
+              <label>
+                <span data-i18n="set_smooth">Smooth Frames</span>
+                <input type="number" id="set-smooth" min="1" max="51">
+              </label>
+              <label>
+                <span data-i18n="set_min_dur">Min Chord Duration (s)</span>
+                <input type="number" id="set-min-dur" min="0" max="5" step="0.05">
+              </label>
+              <label>
+                <span data-i18n="set_bass_thresh">Slash Bass Threshold</span>
+                <input type="number" id="set-bass-thresh" min="0" max="1" step="0.05">
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="set-maintenance">
+                <span data-i18n="set_maintenance">Maintenance Mode (pause guest uploads)</span>
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary" id="btn-save-settings" data-i18n="btn_save_settings">Save Settings</button>
+          </form>
+        </div>
+
+        <!-- TAB: ADMIN MODELS -->
+        <div id="panel-admin-models" class="tab-panel">
+          <div class="two-col">
+            <form id="model-form" class="card form-card">
+              <h3 data-i18n="register_model">Register Model Version</h3>
+              <label>
+                <span data-i18n="field_version">Version Tag *</span>
+                <input type="text" id="model-version" required placeholder="v0.2.0">
+              </label>
+              <label>
+                <span data-i18n="field_model_name">Display Name</span>
+                <input type="text" id="model-name" placeholder="Ksae Tone Rich v0.2.0">
+              </label>
+              <label>
+                <span data-i18n="field_model_dir">Server Folder Path (for API)</span>
+                <input type="text" id="model-dir" placeholder="models/v0.2.0">
+              </label>
+              <label>
+                <span data-i18n="field_model_url">ONNX Download URL (for Android OTA)</span>
+                <input type="url" id="model-url" placeholder="https://huggingface.co/.../model.onnx">
+              </label>
+              <label>
+                <span data-i18n="field_config_url">config.json URL (for Android OTA)</span>
+                <input type="url" id="model-config-url" placeholder="https://huggingface.co/.../config.json">
+              </label>
+              <label>
+                <span data-i18n="field_sha256">SHA-256 Checksum</span>
+                <input type="text" id="model-sha256">
+              </label>
+              <label>
+                <span data-i18n="field_notes">Release Notes</span>
+                <textarea id="model-notes" rows="2"></textarea>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="model-activate" checked>
+                <span data-i18n="field_activate_now">Activate immediately</span>
+              </label>
+              <button type="submit" class="btn btn-primary" id="btn-register-model" data-i18n="btn_register_model">Save Model Version</button>
+            </form>
+
+            <div class="card">
+              <h3 data-i18n="registered_models">Registered Models</h3>
+              <div id="admin-models-list" class="list-stack"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB: ADMIN STAFF / MODERATORS -->
+        <div id="panel-admin-staff" class="tab-panel">
+          <div class="two-col">
+            <form id="staff-form" class="card form-card">
+              <h3 data-i18n="add_staff">Add Moderator or Admin</h3>
+              <label>
+                <span data-i18n="field_username">Username *</span>
+                <input type="text" id="staff-username" required minlength="3">
+              </label>
+              <label>
+                <span data-i18n="field_password">Password (min 6 chars) *</span>
+                <input type="password" id="staff-password" required minlength="6">
+              </label>
+              <label>
+                <span data-i18n="field_role">Role</span>
+                <select id="staff-role">
+                  <option value="moderator">Moderator</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </label>
+              <button type="submit" class="btn btn-primary" id="btn-add-staff" data-i18n="btn_add_staff">Create Account</button>
+            </form>
+
+            <div class="card">
+              <h3 data-i18n="staff_accounts">Staff Accounts</h3>
+              <div id="admin-staff-list" class="list-stack"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
