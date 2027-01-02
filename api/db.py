@@ -57,6 +57,11 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
+def _hash_session_token(token: str) -> str:
+    """Hash opaque session tokens before DB storage so a DB leak cannot hijack live sessions."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 class Store:
     """Thread-safe SQLite persistence for the Ksae Tone API and Admin/Moderator console."""
 
@@ -198,6 +203,8 @@ class Store:
                 (clean,),
             ).fetchone()
         if row is None or not row["active"]:
+            # Run dummy PBKDF2 work to avoid leaking whether a username exists via timing.
+            hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), b"ksae-tone-dummy!", 120_000)
             return None
         if not verify_password(password, row["password_hash"]):
             return None
@@ -211,6 +218,7 @@ class Store:
 
     def create_session(self, user_id: int, ttl_hours: int = 168) -> str:
         token = secrets.token_urlsafe(32)
+        token_hash = _hash_session_token(token)
         expires = (
             (datetime.now(timezone.utc) + timedelta(hours=ttl_hours))
             .replace(microsecond=0)
@@ -220,7 +228,7 @@ class Store:
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
-                (token, user_id, expires),
+                (token_hash, user_id, expires),
             )
         return token
 
@@ -228,6 +236,7 @@ class Store:
         if not token:
             return None
         now = _now_iso()
+        token_hash = _hash_session_token(token)
         with self._lock:
             row = self._conn.execute(
                 """
@@ -236,7 +245,7 @@ class Store:
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
                 """,
-                (token,),
+                (token_hash,),
             ).fetchone()
         if row is None or not row["active"] or row["expires_at"] <= now:
             return None
@@ -251,10 +260,18 @@ class Store:
     def revoke_session(self, token: str | None) -> None:
         if not token:
             return
+        token_hash = _hash_session_token(token)
         with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE sessions SET expires_at = '1970-01-01T00:00:00Z' WHERE token = ?",
-                (token,),
+                (token_hash,),
+            )
+
+    def revoke_user_sessions(self, user_id: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE sessions SET expires_at = '1970-01-01T00:00:00Z' WHERE user_id = ?",
+                (user_id,),
             )
 
     def list_users(self) -> list[dict]:
@@ -298,6 +315,11 @@ class Store:
             if updates:
                 params.append(user_id)
                 self._conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
+            if active is False or password is not None:
+                self._conn.execute(
+                    "UPDATE sessions SET expires_at = '1970-01-01T00:00:00Z' WHERE user_id = ?",
+                    (user_id,),
+                )
             row = self._conn.execute(
                 "SELECT id, username, role, active, created_at FROM users WHERE id = ?",
                 (user_id,),

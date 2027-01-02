@@ -4,12 +4,17 @@ Run locally:
     KSAE_MODEL_DIR=models/v0.1.0 uvicorn api.app:app --host 0.0.0.0 --port 8000
 """
 
+import hmac
+import logging
 import os
 import tempfile
+import threading
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlparse
 
 import anyio
 from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
@@ -31,14 +36,53 @@ from ksae_tone.decode import (
 
 from .db import Store
 
+logger = logging.getLogger("ksae_tone.api")
+
 CHUNK_BYTES = 1024 * 1024
 SESSION_COOKIE = "ksae_session"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+ALLOWED_MEDIA_SUFFIXES = frozenset(
+    {
+        ".wav",
+        ".mp3",
+        ".flac",
+        ".ogg",
+        ".opus",
+        ".m4a",
+        ".aac",
+        ".wma",
+        ".aif",
+        ".aiff",
+        ".mp4",
+        ".mov",
+        ".mkv",
+        ".webm",
+        ".avi",
+        ".m4v",
+    }
+)
+CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+_DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 
 
 class AuthCredentials(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
     password: str = Field(..., min_length=6, max_length=128)
+
+
+class AuthSetupCredentials(AuthCredentials):
+    setup_token: str = Field("", max_length=256)
 
 
 class WishCreate(BaseModel):
@@ -97,15 +141,117 @@ class StaffUpdate(BaseModel):
     password: str | None = Field(None, min_length=6, max_length=128)
 
 
-def _client_key(request: Request) -> str:
-    explicit = request.headers.get("x-client-id", "").strip()
-    if explicit:
-        return f"cid:{explicit[:64]}"
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
-        return f"ip:{forwarded[:64]}"
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _validate_http_url(raw: str, label: str = "URL") -> str:
+    clean = raw.strip()
+    if not clean:
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 for ch in clean):
+        raise ValueError(f"{label} must not contain whitespace or control characters.")
+    parsed = urlparse(clean)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{label} must be a valid http:// or https:// URL.")
+    return clean
+
+
+def _validate_model_dir(raw: str, allowed_root: Path | None) -> str:
+    clean = raw.strip()
+    if not clean:
+        return ""
+    if "\x00" in clean or ".." in Path(clean).parts:
+        raise ValueError("Model folder path contains forbidden traversal segments.")
+    if allowed_root is not None:
+        root = allowed_root.resolve()
+        candidate = Path(clean).resolve()
+        if not candidate.is_relative_to(root):
+            raise ValueError(f"Model folder must reside inside {root}.")
+    return clean
+
+
+class _LoginRateLimiter:
+    """In-memory sliding-window brute-force guard for staff logins."""
+
+    def __init__(self, max_attempts: int = 5, window_seconds: int = 900):
+        self.max_attempts = max(1, int(max_attempts))
+        self.window_seconds = max(1, int(window_seconds))
+        self._lock = threading.Lock()
+        self._ip_hits: dict[str, deque[float]] = {}
+        self._pair_hits: dict[tuple[str, str], deque[float]] = {}
+
+    def _prune(self, bucket: deque[float], now: float) -> None:
+        cutoff = now - self.window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+    def retry_after(self, ip: str, username: str) -> int:
+        now = time.monotonic()
+        pair = (ip, username.strip().lower())
+        with self._lock:
+            wait = 0.0
+            for bucket, limit in (
+                (self._pair_hits.get(pair), self.max_attempts),
+                (self._ip_hits.get(ip), self.max_attempts * 3),
+            ):
+                if bucket is None:
+                    continue
+                self._prune(bucket, now)
+                if len(bucket) >= limit:
+                    wait = max(wait, self.window_seconds - (now - bucket[0]))
+            return int(wait + 0.999) if wait > 0 else 0
+
+    def record_failure(self, ip: str, username: str) -> None:
+        now = time.monotonic()
+        pair = (ip, username.strip().lower())
+        with self._lock:
+            for store, key in ((self._pair_hits, pair), (self._ip_hits, ip)):
+                bucket = store.setdefault(key, deque())
+                self._prune(bucket, now)
+                bucket.append(now)
+
+    def record_success(self, ip: str, username: str) -> None:
+        pair = (ip, username.strip().lower())
+        with self._lock:
+            self._pair_hits.pop(pair, None)
+
+
+class _ConcurrencyGuard:
+    """Caps simultaneous CPU-heavy /analyze jobs so bursts cannot exhaust server RAM/CPU."""
+
+    def __init__(self, max_concurrent: int = 2):
+        self.max_concurrent = max(1, int(max_concurrent))
+        self._lock = threading.Lock()
+        self._active = 0
+
+    def try_acquire(self) -> bool:
+        with self._lock:
+            if self._active >= self.max_concurrent:
+                return False
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._active = max(0, self._active - 1)
+
+
+def _client_ip(request: Request, *, trust_proxy: bool = False) -> str:
+    if trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded[:64]
     host = request.client.host if request.client else "unknown"
-    return f"ip:{host}"
+    return host[:64]
+
+
+def _client_key(request: Request, *, trust_proxy: bool = False) -> str:
+    # Always key guest quotas on the client IP so spoofed headers cannot bypass daily limits.
+    return f"ip:{_client_ip(request, trust_proxy=trust_proxy)}"
 
 
 def _extract_token(request: Request) -> str | None:
@@ -119,6 +265,17 @@ def create_app(
     model_dir: str | Path | None = None,
     max_upload_mb: int | None = None,
     db_path: str | Path | None = None,
+    *,
+    api_key: str | None = None,
+    setup_token: str | None = None,
+    allow_web_setup: bool | None = None,
+    trust_proxy: bool | None = None,
+    cookie_secure: bool | None = None,
+    max_duration_sec: float | None = None,
+    max_concurrent_analyses: int | None = None,
+    login_max_attempts: int | None = None,
+    login_window_sec: int | None = None,
+    allowed_models_root: str | Path | None = None,
 ) -> FastAPI:
     """Create the Ksae Tone FastAPI application."""
     resolved_dir = model_dir if model_dir is not None else os.environ.get("KSAE_MODEL_DIR")
@@ -127,6 +284,52 @@ def create_app(
         if db_path is not None
         else os.environ.get("KSAE_DB_PATH", "data/ksae_tone.db")
     )
+    resolved_api_key = (
+        api_key if api_key is not None else os.environ.get("KSAE_API_KEY", "")
+    ).strip()
+    resolved_setup_token = (
+        setup_token if setup_token is not None else os.environ.get("KSAE_SETUP_TOKEN", "")
+    ).strip()
+    resolved_allow_setup = (
+        allow_web_setup
+        if allow_web_setup is not None
+        else _env_bool("KSAE_ALLOW_WEB_SETUP", True)
+    )
+    resolved_trust_proxy = (
+        trust_proxy if trust_proxy is not None else _env_bool("KSAE_TRUST_PROXY", False)
+    )
+    resolved_cookie_secure = (
+        cookie_secure if cookie_secure is not None else _env_bool("KSAE_COOKIE_SECURE", False)
+    )
+    resolved_max_duration = float(
+        max_duration_sec
+        if max_duration_sec is not None
+        else os.environ.get("KSAE_MAX_DURATION_SEC", "900")
+    )
+    resolved_max_concurrent = int(
+        max_concurrent_analyses
+        if max_concurrent_analyses is not None
+        else os.environ.get("KSAE_MAX_CONCURRENT_ANALYSES", "2")
+    )
+    resolved_login_max = int(
+        login_max_attempts
+        if login_max_attempts is not None
+        else os.environ.get("KSAE_LOGIN_MAX_ATTEMPTS", "5")
+    )
+    resolved_login_window = int(
+        login_window_sec
+        if login_window_sec is not None
+        else os.environ.get("KSAE_LOGIN_WINDOW_SEC", "900")
+    )
+    models_root_raw = (
+        str(allowed_models_root)
+        if allowed_models_root is not None
+        else os.environ.get("KSAE_MODELS_ROOT", "").strip()
+    )
+    resolved_models_root = Path(models_root_raw) if models_root_raw else None
+
+    login_limiter = _LoginRateLimiter(resolved_login_max, resolved_login_window)
+    analyze_guard = _ConcurrencyGuard(resolved_max_concurrent)
 
     def _load_predictor(path_str: str | Path | None, version: str | None = None):
         if not path_str:
@@ -215,9 +418,26 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
+        allow_credentials="*" not in origins,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        if request.url.path not in _DOCS_PATHS:
+            response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
+        if request.url.path.startswith(("/api/auth/", "/api/admin/", "/api/mod/")):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -231,6 +451,21 @@ def create_app(
         if user["role"] not in roles:
             raise HTTPException(status_code=403, detail="Insufficient permissions.")
         return user
+
+    def _require_api_key(request: Request, user: dict | None) -> None:
+        if not resolved_api_key or user is not None:
+            return
+        provided = request.headers.get("x-api-key", "").strip()
+        if not provided or not hmac.compare_digest(provided, resolved_api_key):
+            raise HTTPException(status_code=401, detail="Valid X-API-Key header required.")
+
+    def _is_secure_request(request: Request) -> bool:
+        if resolved_cookie_secure or request.url.scheme == "https":
+            return True
+        if resolved_trust_proxy:
+            proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+            return proto == "https"
+        return False
 
     # --- Web Frontend ---
 
@@ -259,7 +494,6 @@ def create_app(
             "status": "ok",
             "schema_version": SCHEMA_VERSION,
             "model_loaded": app.state.predictor is not None,
-            "model_dir": app.state.model_dir,
             "active_version": active["version"] if active else None,
             "default_engine": settings["default_engine"],
             "maintenance_mode": settings["maintenance_mode"],
@@ -267,7 +501,8 @@ def create_app(
         }
 
     @app.get("/config")
-    def config() -> dict:
+    def config(request: Request) -> dict:
+        _require_api_key(request, _current_user(request))
         predictor = app.state.predictor
         if predictor is None:
             raise HTTPException(
@@ -283,6 +518,7 @@ def create_app(
                 "daily_analyze_limit": settings["daily_analyze_limit"],
                 "daily_wish_limit": settings["daily_wish_limit"],
                 "max_upload_mb": settings["max_upload_mb"],
+                "max_duration_sec": int(resolved_max_duration),
             },
         }
 
@@ -314,7 +550,8 @@ def create_app(
         store: Store = app.state.store
         settings = store.get_settings()
         user = _current_user(request)
-        key = _client_key(request)
+        _require_api_key(request, user)
+        key = _client_key(request, trust_proxy=resolved_trust_proxy)
         return {
             "unlimited": user is not None,
             "role": user["role"] if user else "guest",
@@ -344,6 +581,7 @@ def create_app(
         store: Store = app.state.store
         settings = store.get_settings()
         user = _current_user(request)
+        _require_api_key(request, user)
 
         if settings["maintenance_mode"] and user is None:
             raise HTTPException(
@@ -358,7 +596,7 @@ def create_app(
                 detail="No model loaded; set KSAE_MODEL_DIR or activate a model in Admin.",
             )
 
-        client_key = _client_key(request)
+        client_key = _client_key(request, trust_proxy=resolved_trust_proxy)
         analyze_limit = int(settings["daily_analyze_limit"])
         if user is None:
             q = store.get_quota(client_key, "analyze", analyze_limit)
@@ -375,6 +613,11 @@ def create_app(
         max_upload_bytes = limit_mb * 1024 * 1024
         filename = Path(file.filename or "upload.wav").name
         suffix = Path(filename).suffix.lower() or ".wav"
+        if suffix not in ALLOWED_MEDIA_SUFFIXES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file type {suffix!r}. Upload an audio or video file.",
+            )
         source_type = "video" if suffix in VIDEO_SUFFIXES else "audio"
 
         eff_smooth = smooth_frames if smooth_frames is not None else int(settings["smooth_frames"])
@@ -383,37 +626,57 @@ def create_app(
             bass_threshold if bass_threshold is not None else float(settings["bass_threshold"])
         )
 
+        if not analyze_guard.try_acquire():
+            raise HTTPException(
+                status_code=429,
+                detail="Server is busy analyzing other songs. Please retry shortly.",
+                headers={"Retry-After": "5"},
+            )
+
         started = time.perf_counter()
-        with tempfile.TemporaryDirectory(prefix="ksae_tone_") as tmp_dir:
-            target = Path(tmp_dir) / f"input{suffix}"
-            written = 0
-            with target.open("wb") as out:
-                while chunk := await file.read(CHUNK_BYTES):
-                    written += len(chunk)
-                    if written > max_upload_bytes:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=f"Upload exceeds the {limit_mb} MB limit.",
+        try:
+            with tempfile.TemporaryDirectory(prefix="ksae_tone_") as tmp_dir:
+                target = Path(tmp_dir) / f"input{suffix}"
+                written = 0
+                with target.open("wb") as out:
+                    while chunk := await file.read(CHUNK_BYTES):
+                        written += len(chunk)
+                        if written > max_upload_bytes:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"Upload exceeds the {limit_mb} MB limit.",
+                            )
+                        out.write(chunk)
+                if written == 0:
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+                try:
+                    result = await anyio.to_thread.run_sync(
+                        lambda: predictor.predict_file(
+                            target,
+                            max_duration=resolved_max_duration,
+                            transpose=transpose,
+                            smooth_frames=eff_smooth,
+                            min_duration=eff_min_dur,
+                            bass_threshold=eff_bass,
                         )
-                    out.write(chunk)
-            if written == 0:
-                raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-            try:
-                result = await anyio.to_thread.run_sync(
-                    lambda: predictor.predict_file(
-                        target,
-                        transpose=transpose,
-                        smooth_frames=eff_smooth,
-                        min_duration=eff_min_dur,
-                        bass_threshold=eff_bass,
                     )
-                )
-            except RuntimeError as error:
-                store.record_usage(client_key, "analyze", status="error")
-                raise HTTPException(status_code=500, detail=str(error)) from error
-            except ValueError as error:
-                store.record_usage(client_key, "analyze", status="error")
-                raise HTTPException(status_code=400, detail=str(error)) from error
+                except RuntimeError as error:
+                    logger.exception("Audio analysis runtime error")
+                    store.record_usage(client_key, "analyze", status="error")
+                    raise HTTPException(
+                        status_code=500, detail="Audio analysis failed due to a server error."
+                    ) from error
+                except ValueError as error:
+                    store.record_usage(client_key, "analyze", status="error")
+                    msg = str(error)
+                    safe_msg = (
+                        msg
+                        if ("maximum duration" in msg or "timed out" in msg)
+                        else "Could not decode uploaded audio or video file."
+                    )
+                    raise HTTPException(status_code=400, detail=safe_msg) from error
+        finally:
+            analyze_guard.release()
 
         latency_ms = (time.perf_counter() - started) * 1000.0
         store.record_usage(client_key, "analyze", status="ok", latency_ms=latency_ms)
@@ -442,9 +705,11 @@ def create_app(
         }
 
     @app.get("/api/analyses/{analysis_id}")
-    def get_public_analysis(analysis_id: int) -> dict:
+    def get_public_analysis(analysis_id: int, request: Request) -> dict:
         item = app.state.store.get_analysis(analysis_id)
         if item is None:
+            raise HTTPException(status_code=404, detail="Analysis not found.")
+        if item["status"] != "verified" and _current_user(request) is None:
             raise HTTPException(status_code=404, detail="Analysis not found.")
         return item
 
@@ -459,7 +724,8 @@ def create_app(
         store: Store = app.state.store
         settings = store.get_settings()
         user = _current_user(request)
-        client_key = _client_key(request)
+        _require_api_key(request, user)
+        client_key = _client_key(request, trust_proxy=resolved_trust_proxy)
         wish_limit = int(settings["daily_wish_limit"])
         if user is None:
             q = store.get_quota(client_key, "wish", wish_limit)
@@ -472,10 +738,11 @@ def create_app(
                     },
                 )
         try:
+            safe_url = _validate_http_url(payload.source_url, "Source URL")
             wish = store.create_wish(
                 song_title=payload.song_title,
                 artist=payload.artist,
-                source_url=payload.source_url,
+                source_url=safe_url,
                 notes=payload.notes,
                 language=payload.language,
                 requester_name=payload.requester_name,
@@ -497,35 +764,72 @@ def create_app(
     # --- Authentication (Admin & Moderator) ---
 
     @app.post("/api/auth/setup", status_code=201)
-    def auth_setup(payload: AuthCredentials, response: Response) -> dict:
+    def auth_setup(
+        payload: AuthSetupCredentials, request: Request, response: Response
+    ) -> dict:
         store: Store = app.state.store
+        if not resolved_allow_setup:
+            raise HTTPException(
+                status_code=403,
+                detail="Web admin setup is disabled. Set KSAE_ADMIN_PASSWORD in the environment.",
+            )
         if store.user_count() > 0:
             raise HTTPException(
                 status_code=403,
                 detail="Initial admin setup is already complete. Please sign in.",
             )
+        if resolved_setup_token:
+            provided = (
+                request.headers.get("x-setup-token", "").strip() or payload.setup_token.strip()
+            )
+            if not provided or not hmac.compare_digest(provided, resolved_setup_token):
+                raise HTTPException(status_code=403, detail="Valid setup token required.")
         try:
             user = store.create_user(payload.username, payload.password, "admin")
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         token = store.create_session(user["id"])
-        response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax")
+        response.set_cookie(
+            SESSION_COOKIE,
+            token,
+            httponly=True,
+            samesite="lax",
+            secure=_is_secure_request(request),
+            path="/",
+        )
         return {"user": user, "token": token}
 
     @app.post("/api/auth/login")
-    def auth_login(payload: AuthCredentials, response: Response) -> dict:
+    def auth_login(payload: AuthCredentials, request: Request, response: Response) -> dict:
         store: Store = app.state.store
+        ip = _client_ip(request, trust_proxy=resolved_trust_proxy)
+        wait = login_limiter.retry_after(ip, payload.username)
+        if wait > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed login attempts. Try again in {wait} seconds.",
+                headers={"Retry-After": str(wait)},
+            )
         user = store.authenticate(payload.username, payload.password)
         if user is None:
+            login_limiter.record_failure(ip, payload.username)
             raise HTTPException(status_code=401, detail="Invalid username or password.")
+        login_limiter.record_success(ip, payload.username)
         token = store.create_session(user["id"])
-        response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax")
+        response.set_cookie(
+            SESSION_COOKIE,
+            token,
+            httponly=True,
+            samesite="lax",
+            secure=_is_secure_request(request),
+            path="/",
+        )
         return {"user": user, "token": token}
 
     @app.post("/api/auth/logout")
     def auth_logout(request: Request, response: Response) -> dict:
         app.state.store.revoke_session(_extract_token(request))
-        response.delete_cookie(SESSION_COOKIE)
+        response.delete_cookie(SESSION_COOKIE, path="/")
         return {"status": "ok"}
 
     @app.get("/api/auth/me")
@@ -660,8 +964,12 @@ def create_app(
     def admin_register_model(payload: ModelRegister, request: Request) -> dict:
         _require_role(request, {"admin"})
         store: Store = app.state.store
+        data = payload.model_dump()
         try:
-            model = store.upsert_model(**payload.model_dump())
+            data["model_url"] = _validate_http_url(data["model_url"], "Model URL")
+            data["config_url"] = _validate_http_url(data["config_url"], "Config URL")
+            data["model_dir"] = _validate_model_dir(data["model_dir"], resolved_models_root)
+            model = store.upsert_model(**data)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         if model["is_active"] and model["model_dir"]:

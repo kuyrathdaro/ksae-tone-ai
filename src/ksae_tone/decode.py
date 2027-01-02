@@ -440,46 +440,66 @@ def segments_to_lab(chords: list[dict]) -> str:
     return "".join(lines)
 
 
-def _load_with_ffmpeg(path: Path, sample_rate: int) -> np.ndarray:
+def _load_with_ffmpeg(
+    path: Path,
+    sample_rate: int,
+    *,
+    max_duration: float | None = None,
+    timeout: float | None = 60.0,
+) -> np.ndarray:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise RuntimeError("ffmpeg is required to extract audio from this file")
-    result = subprocess.run(
-        [
-            ffmpeg,
-            "-v",
-            "error",
-            "-i",
-            str(path),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            str(sample_rate),
-            "-f",
-            "f32le",
-            "-",
-        ],
-        capture_output=True,
-        check=False,
-    )
+    cmd = [ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-vn"]
+    if max_duration is not None and max_duration > 0:
+        cmd.extend(["-t", f"{max_duration + 1.0:.3f}"])
+    cmd.extend(["-ac", "1", "-ar", str(sample_rate), "-f", "f32le", "-"])
+    try:
+        result = subprocess.run(cmd, capture_output=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Audio decoding timed out") from error
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"ffmpeg could not decode {path.name}: {detail or 'unknown error'}")
-    return np.frombuffer(result.stdout, dtype=np.float32).copy()
+    audio = np.frombuffer(result.stdout, dtype=np.float32).copy()
+    if (
+        max_duration is not None
+        and max_duration > 0
+        and audio.size > int(max_duration * sample_rate)
+    ):
+        raise ValueError(f"Audio exceeds the maximum duration of {int(max_duration)} seconds")
+    return audio
 
 
-def load_audio(path: str | Path, sample_rate: int = 22050) -> np.ndarray:
+def load_audio(
+    path: str | Path,
+    sample_rate: int = 22050,
+    *,
+    max_duration: float | None = None,
+    timeout: float | None = 60.0,
+) -> np.ndarray:
     """Load mono float32 audio from an audio file or MV video file."""
     path = Path(path)
     if path.suffix.lower() in VIDEO_SUFFIXES and shutil.which("ffmpeg"):
-        return _load_with_ffmpeg(path, sample_rate)
+        return _load_with_ffmpeg(path, sample_rate, max_duration=max_duration, timeout=timeout)
     try:
-        audio, _ = librosa.load(path, sr=sample_rate, mono=True)
-        return np.asarray(audio, dtype=np.float32)
+        load_limit = (
+            (max_duration + 1.0) if (max_duration is not None and max_duration > 0) else None
+        )
+        audio, _ = librosa.load(path, sr=sample_rate, mono=True, duration=load_limit)
+        samples = np.asarray(audio, dtype=np.float32)
+        if (
+            max_duration is not None
+            and max_duration > 0
+            and samples.size > int(max_duration * sample_rate)
+        ):
+            raise ValueError(f"Audio exceeds the maximum duration of {int(max_duration)} seconds")
+        return samples
+    except ValueError:
+        raise
     except Exception as error:
         if shutil.which("ffmpeg"):
-            return _load_with_ffmpeg(path, sample_rate)
+            return _load_with_ffmpeg(path, sample_rate, max_duration=max_duration, timeout=timeout)
         if path.suffix.lower() in VIDEO_SUFFIXES:
             raise RuntimeError("ffmpeg is required to extract audio from video files") from error
         raise ValueError(f"Could not read audio from {path.name}: {error}") from error
@@ -573,6 +593,15 @@ class ChordPredictor:
             "chords": chords,
         }
 
-    def predict_file(self, path: str | Path, **kwargs) -> dict:
-        audio = load_audio(path, sample_rate=self.sample_rate)
+    def predict_file(
+        self,
+        path: str | Path,
+        *,
+        max_duration: float | None = None,
+        timeout: float | None = 60.0,
+        **kwargs,
+    ) -> dict:
+        audio = load_audio(
+            path, sample_rate=self.sample_rate, max_duration=max_duration, timeout=timeout
+        )
         return self.predict_audio(audio, **kwargs)
