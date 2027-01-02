@@ -39,6 +39,33 @@ Environment variables:
 | `KSAE_CORS_ORIGINS` | `*` | Comma-separated allowed CORS origins |
 | `KSAE_ADMIN_USER` | `admin` | Optional initial Admin username when `KSAE_ADMIN_PASSWORD` is set |
 | `KSAE_ADMIN_PASSWORD` | *(unset)* | Optional initial Admin password (never commit secrets) |
+| `KSAE_HF_REPO` | *(unset)* | Optional Hugging Face repo (e.g. `YOUR-NAME/ksae-tone`) to pull on startup |
+| `KSAE_HF_VERSION` | *(unset)* | Optional release tag (e.g. `v0.1.0`) to pull alongside `KSAE_HF_REPO` |
+| `HF_TOKEN` | *(unset)* | Needed only if `KSAE_HF_REPO` is private |
+| `PORT` | `7860` | Listening port in Docker (ModelScope Studio default is `7860`) |
+
+## Run with Docker / ModelScope Studio
+
+The root [Dockerfile](../Dockerfile) bundles Python 3.12, `ffmpeg`, the bilingual Web Studio (`/`),
+the Admin/Moderator console, and the Android API (`/analyze`, `/latest.json`) on port `7860`:
+
+```sh
+docker build -t ksae-tone-api .
+docker run -p 7860:7860 \
+  -e KSAE_HF_REPO=YOUR-NAME/ksae-tone \
+  -e KSAE_HF_VERSION=v0.1.0 \
+  -e KSAE_ADMIN_PASSWORD=choose-a-strong-password \
+  ksae-tone-api
+```
+
+On **ModelScope Studio**, choose the **Docker** SDK and set `KSAE_HF_REPO`, `KSAE_HF_VERSION`,
+`KSAE_ADMIN_PASSWORD` (and `HF_TOKEN` if your model repo is private) in the Studio's secret
+environment variables.
+
+> **Note on SQLite persistence:** Free Studio containers reset their local disk on restart/rebuild.
+> Setting `KSAE_ADMIN_PASSWORD` recreates your Admin login automatically; for permanent wish queues
+> and verified chords in production, mount persistent storage to `/app/data` or connect an external
+> database.
 
 ## Key Endpoints
 

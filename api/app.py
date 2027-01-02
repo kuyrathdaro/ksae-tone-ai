@@ -152,18 +152,42 @@ def create_app(
                 "admin",
             )
 
+        # Optional startup model download for container hosts (ModelScope Studio, Docker, etc.).
+        hf_repo = os.environ.get("KSAE_HF_REPO", "").strip()
+        hf_version = os.environ.get("KSAE_HF_VERSION", "").strip()
+        if hf_repo and hf_version:
+            pull_dir = Path(resolved_dir or f"models/{hf_version}")
+            if not (pull_dir / "model.onnx").is_file():
+                from ksae_tone.hub import pull
+
+                pull(hf_repo, hf_version, pull_dir)
+            resolved_model_dir = pull_dir
+            if store.get_active_model() is None:
+                base_url = f"https://huggingface.co/{hf_repo}/resolve/{hf_version}"
+                store.upsert_model(
+                    version=hf_version,
+                    name=f"Ksae Tone ({hf_version})",
+                    model_dir=str(pull_dir),
+                    model_url=f"{base_url}/model.onnx",
+                    config_url=f"{base_url}/config.json",
+                    activate=True,
+                )
+        else:
+            resolved_model_dir = Path(resolved_dir) if resolved_dir else None
+
         # Register env/argument model_dir if no active model is in the DB yet.
         active = store.get_active_model()
-        if resolved_dir and active is None:
-            folder = Path(resolved_dir)
+        if resolved_model_dir and active is None and (resolved_model_dir / "model.onnx").is_file():
             active = store.upsert_model(
-                version=folder.name or "v0.1.0",
-                name=f"Ksae Tone ({folder.name})",
-                model_dir=str(folder),
+                version=resolved_model_dir.name or "v0.1.0",
+                name=f"Ksae Tone ({resolved_model_dir.name})",
+                model_dir=str(resolved_model_dir),
                 activate=True,
             )
 
-        target_dir = (active["model_dir"] if active else "") or resolved_dir
+        target_dir = (active["model_dir"] if active else "") or (
+            str(resolved_model_dir) if resolved_model_dir else None
+        )
         target_version = active["version"] if active else None
         app.state.model_dir = str(target_dir) if target_dir else None
         app.state.predictor = _load_predictor(target_dir, version=target_version)

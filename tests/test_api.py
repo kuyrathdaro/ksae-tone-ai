@@ -248,3 +248,34 @@ def test_daily_limits_wishes_rbac_and_ota_manifest(exported_model_dir, tmp_path)
         lab = client.get(f"/api/mod/analyses/{analysis_id}/export.lab", headers=mod_hdr)
         assert lab.status_code == 200
         assert "0.000 1.500 G:maj/3" in lab.text
+
+
+def test_startup_pulls_model_from_hf_env(exported_model_dir, tmp_path, monkeypatch):
+    import shutil
+
+    from ksae_tone import hub
+
+    pulled = []
+
+    def fake_pull(repo_id, version, out_dir):
+        pulled.append((repo_id, version))
+        shutil.copytree(exported_model_dir, out_dir, dirs_exist_ok=True)
+        return out_dir
+
+    monkeypatch.setattr(hub, "pull", fake_pull)
+    monkeypatch.setenv("KSAE_HF_REPO", "kuyrathdaro/ksae-tone")
+    monkeypatch.setenv("KSAE_HF_VERSION", "v0.3.0")
+    monkeypatch.setenv("KSAE_ADMIN_PASSWORD", "boot-secret")
+
+    target_dir = tmp_path / "pulled_model"
+    app = create_app(model_dir=target_dir, db_path=tmp_path / "boot.db")
+    with TestClient(app) as client:
+        assert pulled == [("kuyrathdaro/ksae-tone", "v0.3.0")]
+        health = client.get("/health").json()
+        assert health["model_loaded"] is True
+        assert health["active_version"] == "v0.3.0"
+        assert health["needs_setup"] is False
+
+        ota = client.get("/latest.json").json()
+        assert ota["version"] == "v0.3.0"
+        assert ota["model_url"].endswith("/v0.3.0/model.onnx")
