@@ -30,6 +30,36 @@ ruff check .
   notebook, including its saved output. Notebooks read `HF_TOKEN` from Kaggle secrets.
 - Do not delete anything automatically, and do not write code that does.
 
+## Security and hardening
+
+Follow these rules whenever adding or changing API endpoints, database queries, file/media handlers,
+or Web UI code (details and env vars live in [api/README.md](api/README.md)):
+
+- **Validate all external input and URLs.** Use Pydantic schemas and parameterized SQL (`?`)
+  everywhere; never interpolate user input into SQL or shell strings. Restrict user- and
+  admin-supplied URLs to `http://` and `https://` (`_validate_http_url` in `api/app.py`,
+  `safeHttpUrl` in `api/static/app.js`), and escape every dynamic DOM string (`escapeHtml`) with
+  `rel="noopener noreferrer"` on external links to prevent XSS.
+- **Harden uploads, paths, and subprocesses.** Whitelist allowed media extensions, enforce byte
+  size and duration caps (`KSAE_MAX_UPLOAD_MB`, `KSAE_MAX_DURATION_SEC`), never build filesystem
+  paths directly from raw upload filenames, reject `..` traversal and respect `KSAE_MODELS_ROOT`,
+  and run external tools (`ffmpeg`) with list arguments (never `shell=True`), `-nostdin`, and a
+  timeout.
+- **Enforce auth, RBAC, and session safety.** Gate every Moderator/Admin route with
+  `_require_role`, store only PBKDF2 password hashes and SHA-256 session token hashes, revoke a
+  user's sessions on password reset or deactivation, keep cookies `HttpOnly` + `SameSite=Lax` +
+  `Secure` on HTTPS, and protect login/setup flows with brute-force rate limits and
+  `KSAE_ALLOW_WEB_SETUP` / `KSAE_SETUP_TOKEN`.
+- **Prevent abuse and data leaks.** Key guest quotas on the real client IP (trusting
+  `X-Forwarded-For` only when `KSAE_TRUST_PROXY=true`), guard heavy compute routes with concurrency
+  limits and optional `KSAE_API_KEY`, never leak internal server paths or raw tracebacks in API
+  responses, keep unverified analyses private (`status="verified"` for public reads), and preserve
+  HTTP security headers (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Cache-Control:
+  no-store` on staff routes).
+- **Test security behavior.** Every new endpoint, upload handler, or auth/UI feature must add
+  regression tests in `tests/test_api.py` covering unauthorized access, malformed/malicious input,
+  and quota/rate enforcement, plus `node --check` on changed JS files.
+
 ## Easy to break
 
 - **The notebooks run `main`.** They install this package from GitHub at `REF = "main"`, so a
@@ -38,8 +68,8 @@ ruff check .
 - **Features are shared.** `LogCQT` in `features.py` prepares the training data and is built into
   `model.onnx`. After changing it or `FeatureConfig`, features must be prepared again and the
   model retrained. Keep to operations that export to ONNX.
-- **Class order is fixed.** `LABELS` in `chords.py` gives the meaning of each model output, so
-  reordering it breaks existing checkpoints.
+- **Class order is fixed.** `LABELS`, `ROOTS`, `QUALITIES`, and `BASSES` in `chords.py` give the
+  meaning of each model output, so reordering them breaks existing checkpoints.
 - **Dependencies are lower bounds only.** Kaggle ships its own CUDA build of torch, and a pinned
   version could replace it.
 - **Data and models stay out of git.** Datasets, features, checkpoints and ONNX files are ignored
