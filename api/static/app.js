@@ -342,6 +342,16 @@ function escapeHtml(text) {
   ));
 }
 
+function safeHttpUrl(raw) {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(String(raw).trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
+  } catch {
+    return "";
+  }
+}
+
 async function apiFetch(url, options = {}) {
   const res = await fetch(url, { credentials: "same-origin", ...options });
   const contentType = res.headers.get("content-type") || "";
@@ -1023,13 +1033,15 @@ async function loadModWishes() {
       box.innerHTML = `<p class="muted">${t("empty_list")}</p>`;
       return;
     }
-    box.innerHTML = wishes.map((w) => `
+    box.innerHTML = wishes.map((w) => {
+      const safeLink = safeHttpUrl(w.source_url);
+      return `
       <div class="list-item" data-wish-id="${w.id}">
         <div class="row-between">
           <strong>#${w.id} ${escapeHtml(w.song_title)}${w.artist ? ` — ${escapeHtml(w.artist)}` : ""}</strong>
           ${statusPill(w.status)}
         </div>
-        ${w.source_url ? `<a href="${escapeHtml(w.source_url)}" target="_blank" rel="noopener" class="muted">${escapeHtml(w.source_url)}</a>` : ""}
+        ${safeLink ? `<a href="${escapeHtml(safeLink)}" target="_blank" rel="noopener noreferrer" class="muted">${escapeHtml(safeLink)}</a>` : ""}
         ${w.notes ? `<div class="muted">${escapeHtml(w.notes)}</div>` : ""}
         <input type="text" class="mod-note-input" value="${escapeHtml(w.moderator_note || "")}" placeholder="Moderator note...">
         <div class="row-actions">
@@ -1038,7 +1050,8 @@ async function loadModWishes() {
           <button type="button" class="btn btn-sm btn-danger" data-act="rejected">Reject</button>
         </div>
       </div>
-    `).join("");
+    `;
+    }).join("");
     box.querySelectorAll(".list-item").forEach((row) => {
       const id = Number(row.dataset.wishId);
       row.querySelectorAll("[data-act]").forEach((btn) => {

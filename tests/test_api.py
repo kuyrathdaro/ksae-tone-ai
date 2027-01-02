@@ -336,3 +336,231 @@ def test_verified_song_library_structured_edit_and_pwa_manifest(exported_model_d
         # Exported .lab reflects exact Harte slash degree for Am7/G -> A:min7/b7.
         lab = client.get(f"/api/mod/analyses/{aid}/export.lab", headers=hdr)
         assert "0.750 1.500 A:min7/b7" in lab.text
+
+
+def test_security_headers_and_no_model_dir_leak(exported_model_dir, tmp_path):
+    app = create_app(model_dir=exported_model_dir, db_path=tmp_path / "sec_hdr.db")
+    with TestClient(app) as client:
+        res = client.get("/health")
+        assert res.status_code == 200
+        assert "model_dir" not in res.json()
+        assert res.headers["x-content-type-options"] == "nosniff"
+        assert res.headers["x-frame-options"] == "DENY"
+        assert "script-src 'self'" in res.headers["content-security-policy"]
+
+        me = client.get("/api/auth/me")
+        assert me.status_code == 401
+        assert me.headers["cache-control"] == "no-store"
+
+
+def test_security_xss_urls_upload_filter_duration_and_privacy(exported_model_dir, tmp_path):
+    app = create_app(
+        model_dir=exported_model_dir,
+        db_path=tmp_path / "sec_upload.db",
+        max_duration_sec=1.0,
+        allowed_models_root=exported_model_dir.parent,
+    )
+    with TestClient(app) as client:
+        setup = client.post(
+            "/api/auth/setup", json={"username": "admin", "password": "secret-password"}
+        )
+        admin_hdr = {"Authorization": f"Bearer {setup.json()['token']}"}
+        client.cookies.clear()
+
+        # 1. Reject non-http(s) URLs on wishes (blocks javascript: stored XSS).
+        for bad_url in ("javascript:alert(1)", "data:text/html,<script>", "ftp://example.com/a"):
+            r = client.post(
+                "/api/wishes",
+                json={"song_title": "Test Song", "source_url": bad_url},
+            )
+            assert r.status_code == 400
+        ok_wish = client.post(
+            "/api/wishes",
+            json={"song_title": "Valid Song", "source_url": "https://example.com/watch?v=1"},
+        )
+        assert ok_wish.status_code == 201
+
+        # 2. Reject bad URLs and path traversal on Admin model registration.
+        bad_model_url = client.post(
+            "/api/admin/models",
+            headers=admin_hdr,
+            json={"version": "v9.0", "model_url": "javascript:alert(1)"},
+        )
+        assert bad_model_url.status_code == 400
+        bad_traversal = client.post(
+            "/api/admin/models",
+            headers=admin_hdr,
+            json={"version": "v9.1", "model_dir": "../etc/passwd"},
+        )
+        assert bad_traversal.status_code == 400
+        outside_root = client.post(
+            "/api/admin/models",
+            headers=admin_hdr,
+            json={"version": "v9.2", "model_dir": str(tmp_path)},
+        )
+        assert outside_root.status_code == 400
+
+        # 3. Reject unsupported file extensions and overly long audio.
+        bad_ext = client.post(
+            "/analyze", files={"file": ("payload.html", b"<script>x</script>", "text/html")}
+        )
+        assert bad_ext.status_code == 400
+        too_long = client.post(
+            "/analyze", files={"file": ("long.wav", _wav_bytes(seconds=2.5), "audio/wav")}
+        )
+        assert too_long.status_code == 400
+        assert "maximum duration" in too_long.json()["detail"]
+
+        # 4. Unverified analysis is hidden from guests (404), visible to staff and once verified.
+        ok = client.post(
+            "/analyze", files={"file": ("short.wav", _wav_bytes(seconds=0.8), "audio/wav")}
+        )
+        assert ok.status_code == 200
+        aid = ok.json()["analysis_id"]
+        assert client.get(f"/api/analyses/{aid}").status_code == 404
+        assert client.get(f"/api/analyses/{aid}", headers=admin_hdr).status_code == 200
+        client.patch(
+            f"/api/mod/analyses/{aid}",
+            headers=admin_hdr,
+            json={
+                "status": "verified",
+                "chords": [{"start": 0.0, "end": 0.8, "root": "G", "quality": "maj", "bass": "G"}],
+            },
+        )
+        assert client.get(f"/api/analyses/{aid}").status_code == 200
+
+
+def test_security_quota_no_spoof_login_lockout_and_session_revocation(
+    exported_model_dir, tmp_path
+):
+    import sqlite3
+
+    db_file = tmp_path / "sec_auth.db"
+    app = create_app(
+        model_dir=exported_model_dir,
+        db_path=db_file,
+        login_max_attempts=2,
+        login_window_sec=60,
+        cookie_secure=True,
+    )
+    with TestClient(app) as client:
+        setup = client.post(
+            "/api/auth/setup", json={"username": "admin", "password": "secret-password"}
+        )
+        assert setup.status_code == 201
+        assert "secure" in setup.headers.get("set-cookie", "").lower()
+        admin_token = setup.json()["token"]
+        admin_hdr = {"Authorization": f"Bearer {admin_token}"}
+
+        # Raw session token must never be stored in plaintext in SQLite.
+        conn = sqlite3.connect(str(db_file))
+        stored_tokens = [row[0] for row in conn.execute("SELECT token FROM sessions").fetchall()]
+        conn.close()
+        assert stored_tokens and admin_token not in stored_tokens
+
+        # Set 1/day analyze limit; rotating X-Client-Id or spoofing X-Forwarded-For cannot bypass.
+        client.put("/api/admin/settings", headers=admin_hdr, json={"daily_analyze_limit": 1})
+        client.cookies.clear()
+        r1 = client.post(
+            "/analyze",
+            headers={"X-Client-Id": "spoof-1", "X-Forwarded-For": "1.2.3.4"},
+            files={"file": ("a.wav", _wav_bytes(0.5), "audio/wav")},
+        )
+        assert r1.status_code == 200
+        r2 = client.post(
+            "/analyze",
+            headers={"X-Client-Id": "spoof-2", "X-Forwarded-For": "5.6.7.8"},
+            files={"file": ("a.wav", _wav_bytes(0.5), "audio/wav")},
+        )
+        assert r2.status_code == 429
+
+        # Create a moderator, sign in, then verify password change revokes old session token.
+        mod = client.post(
+            "/api/admin/users",
+            headers=admin_hdr,
+            json={"username": "mod1", "password": "mod-password", "role": "moderator"},
+        ).json()["user"]
+        mod_login = client.post(
+            "/api/auth/login", json={"username": "mod1", "password": "mod-password"}
+        )
+        mod_hdr = {"Authorization": f"Bearer {mod_login.json()['token']}"}
+        assert client.get("/api/auth/me", headers=mod_hdr).status_code == 200
+
+        client.patch(
+            f"/api/admin/users/{mod['id']}",
+            headers=admin_hdr,
+            json={"password": "new-mod-password"},
+        )
+        assert client.get("/api/auth/me", headers=mod_hdr).status_code == 401
+
+        # Brute-force lockout after 2 failed attempts blocks the 3rd attempt with 429.
+        bad1 = client.post("/api/auth/login", json={"username": "mod1", "password": "wrong1"})
+        assert bad1.status_code == 401
+        bad2 = client.post("/api/auth/login", json={"username": "mod1", "password": "wrong2"})
+        assert bad2.status_code == 401
+        locked = client.post(
+            "/api/auth/login", json={"username": "mod1", "password": "new-mod-password"}
+        )
+        assert locked.status_code == 429
+        assert int(locked.headers["retry-after"]) >= 1
+
+
+def test_security_api_key_and_setup_guards(exported_model_dir, tmp_path):
+    # Setup disabled via allow_web_setup=False.
+    disabled_app = create_app(
+        model_dir=exported_model_dir,
+        db_path=tmp_path / "no_setup.db",
+        allow_web_setup=False,
+    )
+    with TestClient(disabled_app) as client:
+        res = client.post(
+            "/api/auth/setup", json={"username": "admin", "password": "secret-password"}
+        )
+        assert res.status_code == 403
+
+    # Setup token + API key required for guests.
+    guarded_app = create_app(
+        model_dir=exported_model_dir,
+        db_path=tmp_path / "guarded.db",
+        api_key="app-secret-key",
+        setup_token="one-time-setup",
+    )
+    with TestClient(guarded_app) as client:
+        assert client.get("/config").status_code == 401
+        assert client.get("/config", headers={"X-API-Key": "wrong"}).status_code == 401
+        assert client.get("/config", headers={"X-API-Key": "app-secret-key"}).status_code == 200
+        assert (
+            client.post(
+                "/analyze", files={"file": ("a.wav", _wav_bytes(0.5), "audio/wav")}
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/analyze",
+                headers={"X-API-Key": "app-secret-key"},
+                files={"file": ("a.wav", _wav_bytes(0.5), "audio/wav")},
+            ).status_code
+            == 200
+        )
+
+        # Setup requires X-Setup-Token when configured.
+        assert (
+            client.post(
+                "/api/auth/setup", json={"username": "admin", "password": "secret-password"}
+            ).status_code
+            == 403
+        )
+        ok_setup = client.post(
+            "/api/auth/setup",
+            headers={"X-Setup-Token": "one-time-setup"},
+            json={"username": "admin", "password": "secret-password"},
+        )
+        assert ok_setup.status_code == 201
+        # Authenticated staff bypass X-API-Key requirement.
+        assert (
+            client.get(
+                "/config", headers={"Authorization": f"Bearer {ok_setup.json()['token']}"}
+            ).status_code
+            == 200
+        )

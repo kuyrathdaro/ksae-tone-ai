@@ -23,7 +23,8 @@ USER user
 
 ENV PORT=7860 \
     KSAE_DB_PATH=/app/data/ksae_tone.db \
-    KSAE_MODEL_DIR=/app/models/active
+    KSAE_MODEL_DIR=/app/models/active \
+    KSAE_MODELS_ROOT=/app/models
 
 EXPOSE 7860
 
