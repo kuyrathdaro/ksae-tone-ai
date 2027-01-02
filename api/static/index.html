@@ -3,8 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#b8501a">
   <title>Ksae Tone — Khmer &amp; Global AI Chord Studio</title>
-  <meta name="description" content="Analyze MP3 and MV songs into synced Basic and Rich chords, submit song requests, and manage engines for the Ksae Tone Android app.">
+  <meta name="description" content="Analyze MP3 and MV songs into synced Basic and Rich chords with guitar and piano diagrams, beat grids, song requests, and Admin/Moderator controls.">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+Khmer:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -23,6 +26,7 @@
 
       <nav class="main-nav" aria-label="Primary navigation">
         <button type="button" class="nav-btn active" data-view="analyze" id="nav-analyze" data-i18n="nav_analyze">Analyze</button>
+        <button type="button" class="nav-btn" data-view="library" id="nav-library" data-i18n="nav_library">Verified Songs</button>
         <button type="button" class="nav-btn" data-view="wishes" id="nav-wishes" data-i18n="nav_wishes">Song Requests</button>
         <button type="button" class="nav-btn" data-view="admin" id="nav-admin" data-i18n="nav_admin">Admin / Mod</button>
       </nav>
@@ -45,7 +49,7 @@
       <div class="hero-row">
         <div>
           <h1 data-i18n="hero_title">Detect Basic &amp; Rich Chords for Any Song or MV</h1>
-          <p class="subtitle" data-i18n="hero_sub">Upload an MP3, WAV, or Khmer MV video. Switch Basic &amp; Rich chords, apply Capo, and sync live.</p>
+          <p class="subtitle" data-i18n="hero_sub">Upload an MP3, WAV, or Khmer MV video. Switch Basic &amp; Rich chords, view guitar &amp; piano shapes, apply Capo, and loop bars.</p>
         </div>
         <div class="quota-box" id="analyze-quota-box">
           <span class="quota-label" data-i18n="quota_today">Daily limit</span>
@@ -85,14 +89,36 @@
               </div>
             </div>
 
-            <div class="media-wrap">
+            <div class="media-wrap" id="media-wrap">
               <video id="mv-player" class="mv-player hidden" controls playsinline></video>
               <audio id="audio-player" class="audio-player" controls></audio>
+              <div id="sheet-only-note" class="sheet-note hidden" data-i18n="sheet_only_note">Verified chord sheet loaded (no audio attached). Upload your own MP3/MV to play along, or click any chord below to inspect diagrams.</div>
             </div>
 
             <div class="waveform-wrap" id="waveform-wrap" title="Click to seek">
+              <div class="waveform-loop hidden" id="waveform-loop"></div>
               <div class="waveform-bars" id="waveform-bars"></div>
               <div class="waveform-playhead" id="waveform-playhead"></div>
+            </div>
+
+            <!-- Live Diagrams Strip -->
+            <div class="diagram-panel">
+              <div class="row-between diagram-head">
+                <span class="label-caps" data-i18n="diagrams_title">Guitar &amp; Piano Diagram</span>
+                <div class="segmented segmented-compact" role="group">
+                  <button type="button" class="seg-btn active" data-inst="both" id="inst-both" data-i18n="inst_both">Both</button>
+                  <button type="button" class="seg-btn" data-inst="guitar" id="inst-guitar" data-i18n="inst_guitar">Guitar</button>
+                  <button type="button" class="seg-btn" data-inst="piano" id="inst-piano" data-i18n="inst_piano">Piano</button>
+                </div>
+              </div>
+              <div class="diagram-body">
+                <div class="diagram-slot" id="guitar-diagram"></div>
+                <div class="diagram-slot" id="piano-diagram"></div>
+              </div>
+              <div class="diagram-legend">
+                <span><i class="dot-bass"></i><span data-i18n="legend_bass">Bass note</span></span>
+                <span><i class="dot-tone"></i><span data-i18n="legend_tone">Chord tones</span></span>
+              </div>
             </div>
           </div>
 
@@ -127,6 +153,22 @@
               </div>
             </div>
 
+            <div class="control-group">
+              <div class="row-between">
+                <span class="label-caps" data-i18n="practice_loop">Practice Loop (A–B)</span>
+                <span class="mono muted" id="loop-readout">Off</span>
+              </div>
+              <div class="stepper">
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-loop-a" data-i18n="set_a">Set A</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-loop-b" data-i18n="set_b">Set B</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-loop-clear" data-i18n="clear_loop">Clear</button>
+              </div>
+              <label class="checkbox-row metro-toggle">
+                <input type="checkbox" id="toggle-metronome">
+                <span data-i18n="metronome_click">Beat Metronome Click</span>
+              </label>
+            </div>
+
             <div class="control-actions">
               <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-skip-intro" data-i18n="skip_intro">Skip MV Intro</button>
               <button type="button" class="btn btn-ghost btn-sm" id="btn-download-json" data-i18n="download_json">Download JSON</button>
@@ -136,7 +178,7 @@
 
         <div class="card">
           <div class="row-between section-head">
-            <h2 data-i18n="unique_chords_title">Chords in This Song</h2>
+            <h2 data-i18n="unique_chords_title">Chords in This Song (Click to view diagram)</h2>
             <span class="muted mono" id="song-title-badge"></span>
           </div>
           <div class="chord-palette" id="unique-chords-list"></div>
@@ -145,14 +187,36 @@
         <div class="card">
           <div class="row-between section-head">
             <h2 data-i18n="timeline_title">Chord Timeline (Click any chord to jump)</h2>
-            <span class="muted" id="timeline-count"></span>
+            <div class="row-actions">
+              <div class="segmented segmented-compact" role="group">
+                <button type="button" class="seg-btn active" data-tview="bars" id="tview-bars" data-i18n="view_bars">Bar Grid</button>
+                <button type="button" class="seg-btn" data-tview="segments" id="tview-segments" data-i18n="view_segments">Segments</button>
+              </div>
+              <span class="muted" id="timeline-count"></span>
+            </div>
           </div>
-          <div class="chord-grid" id="chord-grid"></div>
+          <div class="bar-grid" id="bar-grid"></div>
+          <div class="chord-grid hidden" id="chord-grid"></div>
         </div>
       </div>
     </section>
 
-    <!-- VIEW 2: USER SONG REQUEST / WISH QUEUE -->
+    <!-- VIEW 2: PUBLIC VERIFIED SONG LIBRARY -->
+    <section id="view-library" class="view">
+      <div class="hero-row">
+        <div>
+          <h2 class="page-heading" data-i18n="library_title">Moderator-Verified Song Library</h2>
+          <p class="subtitle" data-i18n="library_sub">Browse Khmer &amp; international chord sheets reviewed by Ksae Tone moderators. Open any song for Capo and guitar/piano diagrams.</p>
+        </div>
+        <div class="search-row">
+          <input type="text" id="library-search" placeholder="Search song title..." aria-label="Search verified songs">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-library-search" data-i18n="btn_search">Search</button>
+        </div>
+      </div>
+      <div id="verified-songs-grid" class="library-grid"></div>
+    </section>
+
+    <!-- VIEW 3: USER SONG REQUEST / WISH QUEUE -->
     <section id="view-wishes" class="view">
       <div class="hero-row">
         <div>
@@ -201,9 +265,8 @@
       </div>
     </section>
 
-    <!-- VIEW 3: ADMIN & MODERATOR CONSOLE -->
+    <!-- VIEW 4: ADMIN & MODERATOR CONSOLE -->
     <section id="view-admin" class="view">
-      <!-- Auth / Setup Panel -->
       <div id="auth-panel" class="auth-wrap">
         <form id="setup-form" class="card form-card hidden">
           <h2 data-i18n="setup_title">Create First Admin Account</h2>
@@ -234,7 +297,6 @@
         </form>
       </div>
 
-      <!-- Authenticated Console -->
       <div id="console-panel" class="hidden">
         <div class="hero-row">
           <div>
@@ -270,7 +332,7 @@
           </div>
         </div>
 
-        <!-- TAB: MODERATE ANALYSES / CHORD EDITOR -->
+        <!-- TAB: MODERATE ANALYSES / STRUCTURED CHORD EDITOR -->
         <div id="panel-mod-analyses" class="tab-panel">
           <div class="two-col">
             <div class="card">
@@ -281,13 +343,19 @@
               <div id="mod-analyses-list" class="list-stack"></div>
             </div>
             <div class="card" id="chord-editor-card">
-              <h3 data-i18n="editor_title">Chord Reviewer &amp; .lab Exporter</h3>
-              <p class="muted" id="editor-placeholder" data-i18n="editor_pick">Select an analyzed song on the left to review or fix chords and export Harte .lab annotations for Kaggle training.</p>
+              <div class="row-between section-head">
+                <h3 data-i18n="editor_title">Structured Chord Reviewer &amp; .lab Exporter</h3>
+                <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-add-chord-row" data-i18n="btn_add_row">+ Add Row</button>
+              </div>
+              <p class="muted" id="editor-placeholder" data-i18n="editor_pick">Select an analyzed song on the left to fix Root / Quality / Bass chords and export valid Harte .lab files for Kaggle training.</p>
               <div id="editor-body" class="hidden">
                 <label>
                   <span data-i18n="field_song_title">Song Title</span>
                   <input type="text" id="editor-title">
                 </label>
+                <div class="editor-head-row">
+                  <span>Start</span><span>End</span><span>Root</span><span>Quality</span><span>Bass</span><span>Preview</span><span></span>
+                </div>
                 <div id="editor-rows" class="editor-rows"></div>
                 <div class="row-actions">
                   <button type="button" class="btn btn-primary" id="btn-save-verified" data-i18n="btn_save_verified">Save &amp; Mark Verified</button>
@@ -436,6 +504,7 @@
     </section>
   </main>
 
+  <script src="/static/diagrams.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

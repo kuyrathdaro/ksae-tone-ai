@@ -18,11 +18,14 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from ksae_tone.chords import BASSES, QUALITIES, ROOTS, format_chord
 from ksae_tone.decode import (
     SCHEMA_VERSION,
     VIDEO_SUFFIXES,
     ChordPredictor,
+    estimate_key,
     segments_to_lab,
+    suggest_capos,
     unique_chords_summary,
 )
 
@@ -238,6 +241,13 @@ def create_app(
             return {"name": "Ksae Tone Chord API", "docs": "/docs"}
         return FileResponse(page)
 
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def webmanifest():
+        manifest = STATIC_DIR / "manifest.webmanifest"
+        if not manifest.is_file():
+            raise HTTPException(status_code=404, detail="Manifest not found.")
+        return FileResponse(manifest, media_type="application/manifest+json")
+
     # --- Public & Android Endpoints ---
 
     @app.get("/health")
@@ -424,6 +434,13 @@ def create_app(
         )
         return result
 
+    @app.get("/api/songs/public")
+    def public_verified_songs(q: str | None = None) -> dict:
+        """Public catalog of Moderator-verified songs (usable by Web and Android)."""
+        return {
+            "songs": app.state.store.list_analyses(status="verified", search=q, limit=100),
+        }
+
     @app.get("/api/analyses/{analysis_id}")
     def get_public_analysis(analysis_id: int) -> dict:
         item = app.state.store.get_analysis(analysis_id)
@@ -545,18 +562,53 @@ def create_app(
         _require_role(request, {"admin", "moderator"})
         return {"analyses": app.state.store.list_analyses(status=status, limit=100)}
 
+    def _normalize_edited_chords(chords: list[dict]) -> list[dict]:
+        normalized = []
+        for seg in chords:
+            item = dict(seg)
+            root = item.get("root")
+            quality = item.get("quality")
+            bass = item.get("bass")
+            if root in ROOTS and root != "N" and quality in QUALITIES and quality != "N":
+                root_id = ROOTS.index(root)
+                qual_id = QUALITIES.index(quality)
+                bass_id = BASSES.index(bass) if bass in BASSES and bass != "N" else root_id
+                item["basic"] = format_chord(root_id, qual_id, bass_id, mode="basic")
+                item["rich"] = format_chord(root_id, qual_id, bass_id, mode="rich")
+                item["bass"] = BASSES[bass_id]
+            elif root in (None, "", "N") and item.get("basic") in (None, "", "N"):
+                item["root"] = None
+                item["quality"] = None
+                item["bass"] = None
+                item["basic"] = "N"
+                item["rich"] = "N"
+            elif item.get("root") == "N":
+                item["root"] = None
+                item["quality"] = None
+                item["bass"] = None
+                item["basic"] = "N"
+                item["rich"] = "N"
+            normalized.append(item)
+        return normalized
+
     @app.patch("/api/mod/analyses/{analysis_id}")
     def mod_update_analysis(analysis_id: int, payload: AnalysisUpdate, request: Request) -> dict:
         user = _require_role(request, {"admin", "moderator"})
         try:
+            clean_chords = _normalize_edited_chords(payload.chords)
+            key_info = estimate_key(clean_chords)
+            uniques = unique_chords_summary(clean_chords)
+            capos = suggest_capos(clean_chords, key_info)
             updated = app.state.store.update_analysis_chords(
                 analysis_id,
-                payload.chords,
+                clean_chords,
                 title=payload.title,
                 status=payload.status,
                 reviewer=user["username"],
+                key_info=key_info,
+                unique_chords=uniques,
+                capo_suggestions=capos,
             )
-            updated["result"]["unique_chords"] = unique_chords_summary(payload.chords)
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         except ValueError as error:

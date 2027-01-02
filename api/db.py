@@ -586,18 +586,32 @@ class Store:
             "updated_at": row["updated_at"],
         }
 
-    def list_analyses(self, *, status: str | None = None, limit: int = 50) -> list[dict]:
+    def list_analyses(
+        self, *, status: str | None = None, search: str | None = None, limit: int = 50
+    ) -> list[dict]:
+        clauses: list[str] = []
+        params: list = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if search and search.strip():
+            clauses.append("LOWER(title) LIKE ?")
+            params.append(f"%{search.strip().lower()}%")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
         with self._lock:
-            if status:
-                rows = self._conn.execute(
-                    "SELECT * FROM analyses WHERE status = ? ORDER BY id DESC LIMIT ?",
-                    (status, limit),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM analyses ORDER BY id DESC LIMIT ?", (limit,)
-                ).fetchall()
-        return [self._analysis_summary(r) for r in rows]
+            rows = self._conn.execute(
+                f"SELECT * FROM analyses {where} ORDER BY updated_at DESC, id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        items = []
+        for row in rows:
+            summary = self._analysis_summary(row)
+            result = json.loads(row["result_json"])
+            summary["unique_chords"] = result.get("unique_chords", {"basic": [], "rich": []})
+            summary["chord_count"] = len(result.get("chords", []))
+            items.append(summary)
+        return items
 
     def get_analysis(self, analysis_id: int) -> dict | None:
         with self._lock:
@@ -618,6 +632,9 @@ class Store:
         title: str | None = None,
         status: str = "verified",
         reviewer: str | None = None,
+        key_info: dict | None = None,
+        unique_chords: dict | None = None,
+        capo_suggestions: list[dict] | None = None,
     ) -> dict:
         if status not in VALID_ANALYSIS_STATUSES:
             raise ValueError(f"Status must be one of {sorted(VALID_ANALYSIS_STATUSES)}")
@@ -626,16 +643,24 @@ class Store:
             raise KeyError(f"Analysis {analysis_id} not found")
         result = existing["result"]
         result["chords"] = chords
+        if unique_chords is not None:
+            result["unique_chords"] = unique_chords
+        if key_info is not None:
+            result.setdefault("audio", {})["key"] = key_info
+        if capo_suggestions is not None:
+            result["capo_suggestions"] = capo_suggestions
+        key_label = (key_info or {}).get("label") or existing["key_label"]
         now = _now_iso()
         new_title = title.strip() if title else existing["title"]
         with self._lock, self._conn:
             self._conn.execute(
                 """
                 UPDATE analyses
-                SET title = ?, status = ?, result_json = ?, reviewed_by = ?, updated_at = ?
+                SET title = ?, status = ?, key_label = ?, result_json = ?,
+                    reviewed_by = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (new_title, status, json.dumps(result), reviewer, now, analysis_id),
+                (new_title, status, key_label, json.dumps(result), reviewer, now, analysis_id),
             )
         return self.get_analysis(analysis_id)
 
